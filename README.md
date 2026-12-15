@@ -1,6 +1,66 @@
 # Atlas Combat Companion (RU)
 
-> **Fork** by **HarrowedSpectre** of [Hibrid00/atlas-combat-companion](https://github.com/Hibrid00/atlas-combat-companion) with Russian localization.
+> **Форк** автора **HarrowedSpectre** репозитория [Hibrid00/atlas-combat-companion](https://github.com/Hibrid00/atlas-combat-companion) с русской локализацией.
+
+Автоматизация боя для [Atlas VTT](https://atlas-vtt.dev) в Obsidian. Бросьте атаку из статблока, кликните по цели — и плагин проверит её КЗ, бросит урон собственными анимированными костями Atlas и спишет ОЗ. Заклинания области действуют так же: рисуете шаблон, каждый внутри бросает спасбросок, и урон применяется, а при успехе — половина.
+
+> **В разработке.** У Atlas пока нет публичного API для этого. Плагин читает внутреннее состояние вью Atlas, поэтому обновление Atlas может его сломать. Он никогда не изменяет файлы или код Atlas: отключите его — и Atlas работает как прежде.
+
+Протестировано с Atlas VTT 0.22.x. Работает со статблоками на английском, испанском и русском, а интерфейс следует за языком Obsidian (английский, испанский или русский).
+
+## Что умеет
+
+**Прицельные атаки**
+1. Нажмите на атаку в статблоке токена в Atlas (бросок d20).
+2. Кликните по цели на карте.
+3. Плагин сравнивает результат с КЗ цели (`ac`):
+   - **Промах**: карточка сообщает об этом (натуральная 1 всегда промахивается).
+   - **Попадание**: он читает урон из действия («Попадание: 7 (1к8 + 3) рубящего урона плюс 3 (1к6) огнём»), бросает его костями Atlas и обновляет полосу ОЗ цели.
+   - **Натуральная 20**: критическое попадание. Выберите правило в настройках: бросок удвоенных костей (по правилам) или обычные кости плюс дополнительные по максимуму (частый домашний вариант).
+   - Если урон не удалось прочитать, он просит вас бросить его в Atlas и применяет этот бросок.
+
+**Типы урона**: сопротивления, уязвимости и иммунитеты из статблока цели (`damage_resistances`, `damage_vulnerabilities`, `damage_immunities`) уменьшают вдвое, удваивают или обнуляют каждую часть урона по отдельности.
+
+**Заклинания области со спасбросками**
+- Рядом с заклинаниями и способностями области в статблоке Atlas появляется кнопка **🔥 Кинуть на карту** («сфера радиусом 20 футов… СЛ 15 спасбросок Ловкости… половина урона»).
+- Или используйте кнопку **🔥 Область** на карте. Она перечисляет области из статблока выбранного токена плюс шаблоны (Огненный шар, Огненные ладони, Волна грома, Молния, Конус холода, Сон, Скользкое масло), и каждое поле можно редактировать.
+- Нарисуйте шаблон инструментом измерений Atlas. Плагин подгоняет его под точный размер, показывает, кто внутри (включая скрытых токенов), чтобы вы могли снять галочку с кого угодно, бросает каждому спасбросок с его бонусом и применяет урон. Он также включает анимированный эффект шаблона Atlas (огонь, мороз, молния…) и добавляет короткий взрыв.
+
+**Лечение**: способности и заклинания, восстанавливающие ОЗ («восстанавливает 2к4 + 2 хита»), применяются к заклинателю или к токену, по которому вы кликнете, если цель другой.
+
+**± ОЗ**: выберите токены и введите число или формулу, чтобы нанести урон (опционально с типом урона), вылечить или дать временные ОЗ. Временные ОЗ тратятся до ОЗ и показываются синей полосой под токеном.
+
+Каждый результат появляется небольшой карточкой на карте и в журнале бросков Atlas.
+
+## Установка (бета, через BRAT)
+
+1. Установите **BRAT** из плагинов сообщества Obsidian.
+2. BRAT → *Add beta plugin* → вставьте `https://github.com/HarrowedSpectre/atlas-combat-companion-ru`.
+3. Включите **Atlas Combat Companion** в *Настройки → Плагины сообщества*.
+
+Ручная установка: скопируйте `main.js`, `manifest.json` и `styles.css` из последнего релиза в `<ваше хранилище>/.obsidian/plugins/atlas-combat-companion/`.
+
+## Какие поля статблока читает
+
+Стандартный frontmatter статблока Atlas: `ac`, `hp`, `stats`, `saves`, `actions`, `bonus_actions`, `reactions`, `traits`, `legendary_actions`, `spells` и три списка `damage_*`. Бонус атаки и урон берутся из `desc` действия.
+
+## Настройки
+
+Язык · прицельные атаки вкл/выкл · автоматическое лечение вкл/выкл · правило критического попадания · бросать костями Atlas · эффект взрыва · удалять шаблон после разрешения · записывать в журнал бросков Atlas · секунд на выбор цели.
+
+## Обратная связь
+
+Баг-репорт и идеи приветствуются в issues или в Discord Atlas VTT (#-showcase). Полезнее всего прислать действие статблока, урон или область которого не были прочитаны верно.
+
+## Лицензия
+
+MIT
+
+---
+
+### In English
+
+**Atlas Combat Companion (RU)** — a fork by **HarrowedSpectre** of [Hibrid00/atlas-combat-companion](https://github.com/Hibrid00/atlas-combat-companion) with Russian localization.
 
 Combat automation for [Atlas VTT](https://atlas-vtt.dev) in Obsidian. Roll an attack from a statblock, click the target, and the plugin checks its AC, rolls the damage with Atlas' own animated dice and takes the HP off. Area spells work the same way: draw the template, everyone inside rolls the save, and damage is applied with half on a success.
 
@@ -8,55 +68,7 @@ Combat automation for [Atlas VTT](https://atlas-vtt.dev) in Obsidian. Roll an at
 
 Tested with Atlas VTT 0.22.x. Works with English, Spanish and Russian statblocks, and the interface follows Obsidian's language (English, Spanish or Russian).
 
-## What it does
-
-**Targeted attacks**
-1. Click an attack in a token's statblock in Atlas (the d20 roll).
-2. Click the target on the map.
-3. The plugin compares the roll with the target's `ac`:
-   - **Miss**: a card says so (a natural 1 always misses).
-   - **Hit**: it reads the damage from the action ("Hit: 7 (1d8 + 3) slashing damage plus 3 (1d6) fire damage"), rolls it with Atlas' dice and updates the target's HP bar.
-   - **Natural 20**: critical hit. Choose the rule in the settings: roll twice the dice (rules as written) or normal dice plus the extra dice at maximum (a common house rule).
-   - If it can't read the damage, it asks you to roll it in Atlas and applies that roll.
-
-**Damage types**: resistances, vulnerabilities and immunities from the target's statblock (`damage_resistances`, `damage_vulnerabilities`, `damage_immunities`) halve, double or cancel each part of the damage separately.
-
-**Area spells with saves**
-- A **🔥 Cast on the map** button appears next to area spells and traits in Atlas' statblock view ("20-foot-radius sphere… DC 15 Dexterity saving throw… half as much damage").
-- Or use the **🔥 Area** button on the map. It lists the areas in the selected token's statblock plus presets (Fireball, Burning Hands, Thunderwave, Lightning Bolt, Cone of Cold, Sleep, Grease), and every field can be edited.
-- Draw the template with Atlas' measure tool. The plugin snaps it to the exact size, shows who is inside (hidden tokens included) so you can untick anyone, rolls each save with that creature's bonus and applies the damage. It also turns on Atlas' animated template effect (fire, frost, lightning…) and adds a short burst.
-
-**Healing**: traits and spells that restore HP ("regains 2d4 + 2 hit points") are applied to the caster, or to the token you click if it targets someone else.
-
-**± HP**: select tokens and type a number or a formula to damage them (optionally with a damage type), heal them or give them temporary HP. Temporary HP is spent before HP and shows as a blue bar under the token.
-
-Every result appears as a small card on the map and in Atlas' dice log.
-
-## Install (beta, with BRAT)
-
-1. Install **BRAT** from Obsidian's community plugins.
-2. BRAT → *Add beta plugin* → paste `https://github.com/Hibrid00/atlas-combat-companion`.
-3. Enable **Atlas Combat Companion** in *Settings → Community plugins*.
-
-Manual install: copy `main.js`, `manifest.json` and `styles.css` from the latest release to `<your vault>/.obsidian/plugins/atlas-combat-companion/`.
-
-## Statblock fields it reads
-
-Atlas' standard statblock frontmatter: `ac`, `hp`, `stats`, `saves`, `actions`, `bonus_actions`, `reactions`, `traits`, `legendary_actions`, `spells` and the three `damage_*` lists. The attack bonus and the damage come from the action's `desc`.
-
-## Settings
-
-Language · targeted attacks on/off · automatic healing on/off · critical hit rule · roll with Atlas' dice · burst effect · remove the template after resolving · write to Atlas' dice log · seconds to pick a target.
-
-## Feedback
-
-Bugs and ideas are welcome in the issues or in the Atlas VTT Discord (#-showcase). The most useful thing to send is the statblock action whose damage or area wasn't read correctly.
-
----
-
-### En español
-
-Automatiza el combate en Atlas VTT. Tiras un ataque desde la ficha, clicas al objetivo, y el plugin lo compara con su CA, tira el daño con los dados de Atlas y resta los PG. Con las áreas (bola de fuego, cono de frío…) colocas la plantilla, cada criatura de dentro tira su salvación y se aplica el daño, la mitad si salva. Tiene en cuenta resistencias e inmunidades y PG temporales. Lee fichas en español y en inglés, y la interfaz sale en el idioma de Obsidian.
+**Install:** install **BRAT** from Obsidian's community plugins → BRAT → *Add beta plugin* → paste `https://github.com/HarrowedSpectre/atlas-combat-companion-ru` → enable **Atlas Combat Companion** in *Settings → Community plugins*. Manual install: copy `main.js`, `manifest.json` and `styles.css` from the latest release to `<your vault>/.obsidian/plugins/atlas-combat-companion/`.
 
 ## License
 
