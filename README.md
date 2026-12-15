@@ -1,10 +1,12 @@
-# Atlas Combat Companion
+# Atlas Combat Companion (RU)
+
+> **Fork** by **HarrowedSpectre** of [Hibrid00/atlas-combat-companion](https://github.com/Hibrid00/atlas-combat-companion) with Russian localization.
 
 Combat automation for [Atlas VTT](https://atlas-vtt.dev) in Obsidian. Roll an attack from a statblock, click the target, and the plugin checks its AC, rolls the damage with Atlas' own animated dice and takes the HP off. Area spells work the same way: draw the template, everyone inside rolls the save, and damage is applied with half on a success.
 
 > **Work in progress.** Atlas has no public API for this yet. The plugin reads Atlas' internal view state, so an Atlas update may break it. It never changes Atlas' files or code: disable it and Atlas works exactly as before.
 
-Tested with Atlas VTT 0.22.x. Works with English and Spanish statblocks, and the interface follows Obsidian's language (English or Spanish).
+Tested with Atlas VTT 0.22.x. Works with English, Spanish and Russian statblocks, and the interface follows Obsidian's language (English, Spanish or Russian).
 
 ## What it does
 
