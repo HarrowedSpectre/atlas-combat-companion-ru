@@ -21,6 +21,7 @@ const DEFAULTS = {
   removeTemplate: true,
   logToAtlas: true,
   atlasDice: true,         // roll damage with Atlas' animated dice
+  nativeStatblocks: true,  // handle native Atlas statblock rolls also in "both"/"lss" bridge modes
   diceDelay: 1200,         // ms between the dice and the HP change
   targetTimeout: 90,
   explode: true,
@@ -268,6 +269,8 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     this.views = new Map();      // Atlas view → {unsub, overlay, seen}
     this.pending = null;          // action waiting for a click on the map
     this.cards = [];
+    this.lssMode = 'both';        // режим интеграции с мостом LSS: 'both'|'lss'|'atlas'
+    this._bridgeTarget = null;        // цель, выбранная для атаки из моста (ждём урон LSS)
 
     this.addSettingTab(new AccSettings(this.app, this));
     this.addCommand({ id: 'area-of-effect', name: L('Area of effect (spell with a save)…', 'Área de efecto (conjuro con salvación)…', 'Область эффекта (заклинание со спасброском)…'), callback: () => this.openAoE() });
@@ -411,6 +414,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     if (!p) return;
     window.clearTimeout(p.timer);
     this.pending = null;
+    this._bridgeTarget = null;
     try { p.onCancel?.(); } catch (e) {}
     if (msg) new Notice('Atlas Combat Companion: ' + msg);
     this.renderOverlays();
@@ -432,6 +436,9 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const src = d.source;
     if (!src || src.type !== 'statblock' || !src.statblockPath) return;
     if (norm(src.abilityName) === 'hp') return; // Atlas rolling a token's HP
+    // Нативные броски статблоков можно обрабатывать во всех режимах (в т.ч. «Оба»/«LSS»),
+    // если включена настройка nativeStatblocks. Приём из моста (receiveFromBridge) — отдельный путь.
+    if (!this.settings.nativeStatblocks) return;
     const fm = fmOf(this.app, src.statblockPath);
     const ab = findAbility(fm, src.abilityName);
     const desc = String(ab?.desc ?? '');
@@ -474,6 +481,109 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     if (d20.some((r) => r.value === guess)) return guess;
     return d20.length ? d20[0].value : null;
   }
+  /**
+   * Устанавливает режим интеграции с мостом LSS.
+   * mode: 'both' — мост шлёт LSS-броски + CC-ru обрабатывает нативные Atlas;
+   *       'lss'   — только броски из моста (нативные Atlas для CC-ru игнорируются);
+   *       'atlas' — только нативные броски Atlas (мостовые игнорируются).
+   */
+  setLssMode(mode) {
+    if (mode === 'lss' || mode === 'atlas' || mode === 'both') this.lssMode = mode;
+  }
+  /**
+   * Приём броска из моста LSS → Atlas. Ищет токен атакующего по имени.
+   * evt: атака { attacker, total, abilityName, isAttack }
+   *      урон  { attacker, damageTotal, damageFormula, abilityName, damageOnly:true }
+   */
+  receiveFromBridge(evt) {
+    try {
+      if (!evt || (!evt.aoe && typeof evt.total !== 'number' && typeof evt.damageTotal !== 'number' && typeof evt.healTotal !== 'number')) return;
+      // Режим «только Atlas»: мостовые броски не принимаем, КРОМЕ AoE — CC обработает его нативно
+      // (bridgeSave:false из моста → CC сам кидает спас и урон из статблока).
+      if (this.lssMode === 'atlas' && !evt.healOnly && !evt.aoe) return;
+
+      // AoE-заклинание из моста: GM рисует область/направление на карте.
+      // В режимах Оба/LSS спас идёт вручную из LSS (bridgeSave:true);
+      // в режиме Atlas CC бросает спас и урон нативно (bridgeSave:false).
+      if (evt.aoe) {
+        const v2 = this.activeAtlasView();
+        if (!v2) { new Notice('Atlas Combat Companion: нет активной сцены Atlas.'); return; }
+        this.startAoE(v2, {
+          name: evt.abilityName || 'Заклинание', shape: evt.shape, size: +evt.size,
+          save: +evt.save, dc: +evt.dc, damage: evt.damage, type: evt.type,
+          half: !!evt.half, caster: evt.attacker,
+          bridgeDmg: (typeof evt.bridgeDmg === 'number' ? evt.bridgeDmg : null),
+          bridgeSave: !!evt.bridgeSave, // false в режиме Atlas → нативный путь CC
+        });
+        return;
+      }
+      const view = this.activeAtlasView();
+      if (!view) { new Notice('Atlas Combat Companion: нет активной сцены Atlas.'); return; }
+      const toks = view.store.getState().objects?.tokens ?? {};
+      const tok = Object.values(toks).find((t) => t.name && norm(t.name) === norm(evt.attacker));
+      const attacker = tok || (evt.attacker ? { id: null, name: evt.attacker } : null);
+      const name = evt.attacker || attacker?.name || '';
+      const hasD20 = !!(evt.isAttack || /d20/i.test(String(evt.formula || '')) || typeof evt.total === 'number');
+      const lssDmg = (evt.damageTotal != null && typeof evt.damageTotal === 'number')
+        ? { value: Number(evt.damageTotal), label: evt.damageFormula ? `${evt.damageFormula} = ${evt.damageTotal}` : String(evt.damageTotal) }
+        : null;
+      const lssHeal = (evt.healTotal != null && typeof evt.healTotal === 'number')
+        ? { value: Number(evt.healTotal), label: evt.healFormula ? `${evt.healFormula} = ${evt.healTotal}` : String(evt.healTotal) }
+        : null;
+
+      if (lssHeal) {
+        // Лечение из моста: клик по токену, которому восстанавливают HP.
+        this.setPending({
+          kind: 'heal', view, amount: lssHeal.value, label: evt.abilityName || 'Лечение',
+          message: `�pac💚 ${name} · ${evt.abilityName || 'Лечение'}: ${lssHeal.value} ОЗ. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+        });
+        new Notice(`Atlas Combat Companion: лечение ${lssHeal.value} — кликните по токену.`);
+        return;
+      }
+
+      if (lssDmg) {
+        // Урон, следующий за атакой из моста (цель уже выбрана) — применяем к ней сразу, без повторного клика.
+        if (this._bridgeTarget && !(typeof evt.total === 'number')) {
+          const t = this._bridgeTarget; this._bridgeTarget = null;
+          this.applyDamageRoll(view, { attacker, target: t, crit: false, abilityName: evt.abilityName || 'Урон (LSS)' }, lssDmg.value, esc(lssDmg.label));
+          this.renderOverlays();
+          return;
+        }
+        if (typeof evt.total === 'number' && evt.total !== undefined) {
+          // Пакет «атака + урон»: выбираем цель, затем применяем урон LSS к ней (без переброса).
+          const src = { tokenId: tok?.id, tokenName: name, statblockPath: tok?.statblockPath, abilityName: evt.attackAbility || evt.abilityName };
+          this.setPending({
+            kind: 'attack', view, src, attacker, nat: Number(evt.nat) ?? null, total: Number(evt.total),
+            dmg: null, abilityName: evt.attackAbility || evt.abilityName || L('Attack', 'Ataque', 'Атака'),
+            lssDamage: lssDmg,
+            message: `⚔️ ${name} (LSS) · ${evt.attackAbility || ''}: ${evt.total}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+          });
+          new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели.`);
+        } else {
+          // Только урон: клик по токену-цели, урон применяется (никогда не считается атакой).
+          this.setPending({
+            kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
+            damage: lssDmg.value, label: lssDmg.label,
+            message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: урон ${lssDmg.value}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+          });
+          new Notice(`Atlas Combat Companion: урон LSS ${lssDmg.value} — кликните по цели.`);
+        }
+        return;
+      }
+
+      // Только атака без урона: ждём урон от LSS (receiveFromBridge с damageOnly применит к выбранной цели).
+      const src = { tokenId: tok?.id, tokenName: name, statblockPath: tok?.statblockPath, abilityName: evt.abilityName };
+      this.setPending({
+        kind: 'attack', view, src, attacker, nat: Number(evt.nat) ?? null, total: Number(evt.total),
+        dmg: null, awaitBridgeDamage: true, abilityName: evt.abilityName || L('Attack', 'Ataque', 'Атака'),
+        message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: ${evt.total}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+      });
+      new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели; затем бросьте урон в LSS.`);
+    } catch (e) {
+      console.error('[Atlas Combat Companion] receiveFromBridge', e);
+      new Notice('Atlas Combat Companion: ошибка приёма из моста.');
+    }
+  }
   onSelection(view, ids) {
     const p = this.pending;
     if (!p || !ids || ids.length !== 1) return;
@@ -482,7 +592,37 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     if (p.kind === 'attack') {
       if (p.attacker && tok.id === p.attacker.id) return; // clicked the attacker itself
       window.clearTimeout(p.timer); this.pending = null;
-      this.resolveAttack(view, p, tok);
+      if (p.lssDamage) {
+        // Атака + урон из LSS в одном пакете: применяем урон к цели напрямую (без переброса костей).
+        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.lssDamage.value, esc(p.lssDamage.label));
+        this.renderOverlays();
+      } else if (p.awaitBridgeDamage) {
+        // Атака LSS: проверяем по КЗ цели попадание/промах, при попадании ждём урон из LSS.
+        const tfm = fmOf(this.app, tok.statblockPath);
+        const ac = acOf(tfm);
+        const nat = p.nat;
+        if (ac === null) {
+          this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs unknown AC', 'vs CA desconocida', 'против неизвестной КЗ')}.`, 'is-warn');
+          return;
+        }
+        const crit = nat === 20;
+        const hit = crit || (nat !== 1 && p.total >= ac);
+        if (!hit) {
+          this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}: <b>${L('miss', 'falla', 'промах')}</b>${nat === 1 ? L(' (natural 1)', ' (1 natural)', ' (натуральная 1)') : ''}.`, 'is-miss');
+          return;
+        }
+        this._bridgeTarget = tok;
+        this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}: <b>${L('hit', 'acierta', 'попадание')}</b>${crit ? L(' · CRITICAL!', ' · ¡CRÍTICO!', ' · КРИТ!') : ''}. ${L('Roll damage in LSS.', 'Tira el daño en LSS.', 'Бросьте урон в LSS.')}`);
+        this.renderOverlays();
+        new Notice('Atlas Combat Companion: попадание! Бросьте урон в LSS.');
+      } else {
+        this.resolveAttack(view, p, tok);
+        this.renderOverlays();
+      }
+    } else if (p.kind === 'lss-damage') {
+      // Урон из LSS: применяем к выбранному токену напрямую, без повторного броска костей.
+      window.clearTimeout(p.timer); this.pending = null;
+      this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.damage, esc(p.label || String(p.damage)));
       this.renderOverlays();
     } else if (p.kind === 'heal') {
       window.clearTimeout(p.timer); this.pending = null;
@@ -544,6 +684,29 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     this.addCard(`<b>${who}</b>${p.header ? ' · ' + p.header : ''}<br>${p.crit ? L('<b>CRITICAL!</b> ', '<b>¡CRÍTICO!</b> ', '<b>КРИТ!</b> ') : L('✔ Hit. ', '✔ Impacta. ', '✔ Попадание. ')}${L('Damage', 'Daño', 'Урон')} ${detail}<br>${res}`, p.crit ? 'is-crit' : 'is-hit');
   }
 
+  // Спасбросок цели из LSS для приостановленной AoE-области (режим Оба/LSS).
+  applyAoESave(e) {
+    const map = this.pendingAoESaves;
+    if (!map) return;
+    const id = Object.keys(map).find((tid) => {
+      const tok = this.activeAtlasView().store.getState().objects?.tokens?.[tid];
+      return tok && norm(tok.name) === norm(e.attacker);
+    });
+    if (!id) return;
+    const rec = map[id];
+    const saved = typeof e.dc === 'number' ? (e.total >= e.dc) : (e.total >= rec.spell.dc);
+    rec.saved = saved;
+    const view = this.activeAtlasView();
+    const st = view.store.getState();
+    const tok = st.objects?.tokens?.[id];
+    const dmg = typeof rec.spell.bridgeDmg === 'number' ? rec.spell.bridgeDmg : 0;
+    const base = saved && rec.spell.half ? Math.floor(dmg / 2) : (saved ? 0 : dmg);
+    const mm = damageMultiplier(fmOf(this.app, tok?.statblockPath), rec.spell.type ? (DAMAGE_TYPES[norm(rec.spell.type)] ?? rec.spell.type) : null);
+    const amount = applyMult(base, mm);
+    this.addCard(`🎯 <b>${esc(tok?.name ?? e.attacker)}</b>${mm.note && base > 0 ? ` · ${mm.note}: ${base} → ${amount}` : ''} ${saved ? L('<b>успех</b> (половина)', '<b>éxito</b> (mitad)', '<b>success</b> (half)') : L('<b>провал</b> (полный)', '<b>fallo</b> (completo)', '<b>fail</b> (full)')}: ${this.changeHP(view, id, -amount)}`, 'is-aoe');
+    delete map[id];
+  }
+
   // ───── HP ─────
   hpOf(tok) {
     const hp = tok?.resources?.hp ?? tok?.hp;
@@ -583,7 +746,15 @@ module.exports = class AtlasCombatCompanion extends Plugin {
   }
   isCharacter(path) {
     const fm = fmOf(this.app, path);
-    return !!fm && /^(pc|pj|player|character|персонаж|игрок)/i.test(String(fm['atlas-template'] ?? fm.type ?? ''));
+    if (!fm) return false;
+    const str = (v) => Array.isArray(v) ? v.join(' ') : String(v ?? '');
+    // NPC-признаки ищем в полях существа (classification/type/subtype/category/role/kind/tags),
+    // НЕ в atlas-template: последний у игроков тоже часто "-npc-" (это лишь имя шаблона).
+    const creatureText = norm(str(fm.classification) + ' ' + str(fm.type) + ' ' + str(fm.subtype) + ' ' + str(fm.category) + ' ' + str(fm.role) + ' ' + str(fm.kind) + ' ' + str(fm.tags));
+    if (/(^|[^а-яa-z])(npc|монстр|монстры|зверь|зверя|враг|враги|enemy|enemies|beast|beasts|monster|monsters|bicho|bestia)([^а-яa-z]|$)/i.test(creatureText)) return false;
+    // Игрок: маркер персонажа/игрока в tags/category/role/kind/template/name/type.
+    const playerText = norm(str(fm.category) + ' ' + str(fm.tags) + ' ' + str(fm.role) + ' ' + str(fm.kind) + ' ' + str(fm.template) + ' ' + str(fm['atlas-template']) + ' ' + str(fm.name) + ' ' + str(fm.type) + ' ' + str(fm.subtype));
+    return /(^|[^а-яa-z])(pc|pj|player|character|персонаж|персонажей?|игрок)([^а-яa-z]|$)/i.test(playerText);
   }
   getTemp(view, tokenId) { return Number(this.settings.tempHp?.[this.tempKey(view, tokenId)]) || 0; }
   setTemp(view, tokenId, n) {
@@ -893,7 +1064,11 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const dmgF = spell.damage ? parseFormula(spell.damage) : null;
     const dtype = spell.type ? (DAMAGE_TYPES[norm(spell.type)] ?? spell.type) : null;
     let dmg = null; let usedAtlas = false;
-    if (dmgF && dmgF.dice.length + Math.abs(dmgF.mod) > 0) {
+    if (spell.bridgeDmg != null) {
+      // Оба/LSS: урон уже пришёл из LSS — используем его, кости не бросаем
+      dmg = { rolls: [], total: Math.max(0, +spell.bridgeDmg), maxExtra: 0, mod: dmgF ? dmgF.mod : 0 };
+    } else if (dmgF && dmgF.dice.length + Math.abs(dmgF.mod) > 0) {
+      // Atlas / нативный путь: CC бросает сам (без изменений)
       const casterTok = Object.values(toks).find((t) => t.name === spell.caster);
       const a = this.atlasRoll(view, formulaText(dmgF).replace(/\s+/g, ''), { tokenId: casterTok?.id, statblockPath: casterTok?.statblockPath, tokenName: spell.caster, tokenImagePath: casterTok?.imagePath }, `${spell.name} · ${L('damage', 'daño', 'урон')}${dtype ? ' ' + typeLabel(dtype) : ''}`);
       if (a) { usedAtlas = true; dmg = { rolls: [], total: Math.max(0, a.total), maxExtra: 0, mod: dmgF.mod, atlasValues: a.values }; }
@@ -907,6 +1082,14 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         let txt = esc(t.name) + ': ';
         let saved = false;
         if (spell.save >= 0 && spell.dc) {
+          if (spell.bridgeSave && this.isCharacter(t.statblockPath)) {
+            // Оба/LSS + игрок: спас из LSS приходит асинхронно; урон для этой цели применит applyAoESave.
+            this.pendingAoESaves = this.pendingAoESaves || {};
+            this.pendingAoESaves[t.id] = { spell, saved: null };
+            txt += L('спасбросок в LSS — ожидание…', 'salva en LSS — esperando…', 'спасбросок в LSS — ожидание…');
+            lines.push(txt);
+            continue;
+          }
           const fm = fmOf(this.app, t.statblockPath);
           const bonus = saveBonus(fm, spell.save);
           const d = rnd(20); const tot = d + bonus;
@@ -926,6 +1109,10 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       }
       if (!ids.length) lines.push(L('<i>No tokens checked: no damage applied.</i>', '<i>Ningún token marcado: no se ha aplicado daño.</i>', '<i>Ни один токен не отмечен: урон не применён.</i>'));
       if (dmg && !usedAtlas) this.logRoll(view, { formula: formulaText(dmgF), total: dmg.total, rolls: dmg.rolls, label: spell.name, src: { tokenName: spell.caster } });
+      const awaiting = Object.keys(this.pendingAoESaves || {}).length;
+      if (awaiting && spell.bridgeSave) {
+        lines.push(L(`<i>${awaiting} токен(ов): бросьте их спасбросок в LSS (СЛ ${spell.dc}).</i>`, `<i>${awaiting} token(s): tirad su salvación en LSS (CD ${spell.dc}).</i>`, `<i>${awaiting} token(s): roll their save in LSS (DC ${spell.dc}).</i>`));
+      }
       this.addCard(`🔥 <b>${esc(spell.name)}</b>${spell.dc ? ` · ${L('DC', 'CD', 'СЛ')} ${spell.dc} ${abilName(spell.save)}` : ''}<br>${lines.join('<br>')}`, 'is-aoe');
     };
     if (usedAtlas) setTimeout(() => { try { rest(); } catch (e) { console.error('[Atlas Combat Companion]', e); } }, this.settings.diceDelay ?? 1200); else rest();
@@ -1069,6 +1256,7 @@ class AccSettings extends PluginSettingTab {
     new Setting(c).setName(L('Language', 'Idioma', 'Язык')).setDesc(L('Reload the plugin after changing it.', 'Recarga el plugin después de cambiarlo.', 'Перезагрузите плагин после изменения.')).addDropdown((d) => d.addOptions({ auto: L('Same as Obsidian', 'Como Obsidian', 'Как в Obsidian'), en: 'English', es: 'Español', ru: 'Русский' }).setValue(s.language).onChange((v) => { s.language = v; save(); }));
     new Setting(c).setName(L('Targeted attacks', 'Ataques con objetivo', 'Атаки с целью')).setDesc(L('After an attack roll from a statblock, click the target: it is compared with its AC, damage is rolled and subtracted.', 'Tras una tirada de ataque de una ficha, clicas al objetivo y se compara con su CA, se tira el daño y se resta.', 'После броска атаки из статблока кликните по цели: результат сравнивается с её КЗ, бросается урон и вычитается.')).addToggle((t) => t.setValue(s.autoAttack).onChange((v) => { s.autoAttack = v; save(); }));
     new Setting(c).setName(L('Automatic healing', 'Curación automática', 'Автоматическое лечение')).setDesc(L('Rolls of traits that restore HP are added (to yourself, or to the token you click).', 'Las tiradas de rasgos que recuperan PG se suman (a uno mismo, o al token que clicas).', 'Броски способностей, восстанавливающих ОЗ, прибавляются (вам или токену, по которому кликнете).')).addToggle((t) => t.setValue(s.autoHeal).onChange((v) => { s.autoHeal = v; save(); }));
+    new Setting(c).setName(L('Handle native statblock rolls in both/LSS mode', 'Procesar tiradas nativas de fichas en modo both/LSS', 'Обрабатывать нативные броски статблоков в режимах Оба/LSS')).setDesc(L('When ON, rolls you make from an Atlas statblock are also handled (attack/heal) while the LSS bridge "both"/"lss" mode is active. LSS-only rolls through the bridge are always handled.', 'ON: las tiradas desde una ficha de Atlas también se procesan (ataque/curación) con el modo puente LSS "both"/"lss". Las tiradas solo-LSS vía puente siempre se procesan.', 'При ВКЛ броски из статблока Atlas также обрабатываются (атака/лечение) в режимах моста «Оба»/«LSS». Броски только-LSS через мост обрабатываются всегда.')).addToggle((t) => t.setValue(s.nativeStatblocks).onChange((v) => { s.nativeStatblocks = v; save(); }));
     new Setting(c).setName(L('Critical hit rule', 'Regla de crítico', 'Правило критического попадания')).addDropdown((d) => d.addOptions({ double: L('Rules as written: roll twice the dice', 'Oficial: tirar el doble de dados', 'По правилам: бросать вдвое больше костей'), max: L('House rule: normal dice + extra dice at max', 'De la casa: dados normales + dados extra al máximo', 'Свой вариант: обычные кости + доп. кости по максимуму') }).setValue(s.critRule).onChange((v) => { s.critRule = v; save(); }));
     new Setting(c).setName(L("Roll damage with Atlas' animated dice", 'Tirar el daño con los dados animados de Atlas', 'Бросать урон анимированными костями Atlas')).addToggle((t) => t.setValue(s.atlasDice).onChange((v) => { s.atlasDice = v; save(); }));
     new Setting(c).setName(L('Burst effect on area spells', 'Efecto de explosión en las áreas', 'Эффект взрыва для областей')).addToggle((t) => t.setValue(s.explode).onChange((v) => { s.explode = v; save(); }));
