@@ -533,11 +533,15 @@ module.exports = class AtlasCombatCompanion extends Plugin {
 
       if (lssHeal) {
         // Лечение из моста: клик по токену, которому восстанавливают HP.
+        // Массовое лечение (targets>1): применяет one и тот же результат к нескольким целям,
+        // выбор продолжается, пока не кликнуты все цели.
+        const targets = Math.max(1, Math.min(12, Number(evt.targets) || 1));
         this.setPending({
           kind: 'heal', view, amount: lssHeal.value, label: evt.abilityName || 'Лечение',
-          message: `�pac💚 ${name} · ${evt.abilityName || 'Лечение'}: ${lssHeal.value} ОЗ. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+          targets, remaining: targets,
+          message: `�pac💚 ${name} · ${evt.abilityName || 'Лечение'}: ${lssHeal.value} ОЗ${targets > 1 ? ` × ${targets}` : ''}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}${targets > 1 ? ` (${targets})` : ''}`,
         });
-        new Notice(`Atlas Combat Companion: лечение ${lssHeal.value} — кликните по токену.`);
+        new Notice(`Atlas Combat Companion: лечение ${lssHeal.value}${targets > 1 ? ` (до ${targets} целей)` : ''} — кликните по токену.`);
         return;
       }
 
@@ -545,7 +549,8 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         // Урон, следующий за атакой из моста (цель уже выбрана) — применяем к ней сразу, без повторного клика.
         if (this._bridgeTarget && !(typeof evt.total === 'number')) {
           const t = this._bridgeTarget; this._bridgeTarget = null;
-          this.applyDamageRoll(view, { attacker, target: t, crit: false, abilityName: evt.abilityName || 'Урон (LSS)' }, lssDmg.value, esc(lssDmg.label));
+          // Крит из моста (LSS уже посчитал удвоенные кости урона) — только оформление карточки.
+          this.applyDamageRoll(view, { attacker, target: t, crit: !!evt.crit, abilityName: evt.abilityName || 'Урон (LSS)' }, lssDmg.value, esc(lssDmg.label));
           this.renderOverlays();
           return;
         }
@@ -555,7 +560,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           this.setPending({
             kind: 'attack', view, src, attacker, nat: Number(evt.nat) ?? null, total: Number(evt.total),
             dmg: null, abilityName: evt.attackAbility || evt.abilityName || L('Attack', 'Ataque', 'Атака'),
-            lssDamage: lssDmg,
+            lssDamage: lssDmg, crit: !!evt.crit,
             message: `⚔️ ${name} (LSS) · ${evt.attackAbility || ''}: ${evt.total}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
           });
           new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели.`);
@@ -594,7 +599,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       window.clearTimeout(p.timer); this.pending = null;
       if (p.lssDamage) {
         // Атака + урон из LSS в одном пакете: применяем урон к цели напрямую (без переброса костей).
-        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.lssDamage.value, esc(p.lssDamage.label));
+        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: !!p.crit, abilityName: p.abilityName || 'Урон (LSS)' }, p.lssDamage.value, esc(p.lssDamage.label));
         this.renderOverlays();
       } else if (p.awaitBridgeDamage) {
         // Атака LSS: проверяем по КЗ цели попадание/промах, при попадании ждём урон из LSS.
@@ -625,6 +630,25 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.damage, esc(p.label || String(p.damage)));
       this.renderOverlays();
     } else if (p.kind === 'heal') {
+      // Лечение: применяем результат к кликнутому токену.
+      // Для массового лечения (targets > 1) продолжаем кликать следующие цели,
+      // пока не выбраны все; таймер перезапускается на каждый клик.
+      const isMulti = (p.targets || 1) > 1;
+      if (isMulti) {
+        const remaining = (p.remaining || 1) - 1;
+        this.applyHeal(view, tok, p.amount, p.label);
+        this.renderOverlays();
+        if (remaining > 0) {
+          p.remaining = remaining;
+          window.clearTimeout(p.timer);
+          p.timer = window.setTimeout(() => { if (this.pending === p) this.cancelPending(L('Time is up to pick a target.', 'Se acabó el tiempo para elegir objetivo.', 'Время на выбор цели истекло.')); }, this.settings.targetTimeout * 1000);
+          new Notice(`Atlas Combat Companion: лечение ${p.amount} — осталось целей: ${remaining}. Кликните следующего.`);
+          return;
+        }
+        this.pending = null;
+        this.renderOverlays();
+        return;
+      }
       window.clearTimeout(p.timer); this.pending = null;
       this.applyHeal(view, tok, p.amount, p.label);
       this.renderOverlays();
