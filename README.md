@@ -6,15 +6,16 @@
 
 ## Интеграция с LSS (Long Story Short → Atlas VTT)
 
-> Версия **0.2.0**. Этот форк расширен интеграцией с мостовым плагином **LSS → Atlas** (`lss-atlas-bridge`, автор **HarrowedSpectre**). Мост слушает события из партии Long Story Short и передаёт их сюда для обработки на карте Atlas.
+> Версия **0.3.1**. Этот форк расширен интеграцией с мостовым плагином **LSS → Atlas** (`lss-atlas-bridge`, автор **HarrowedSpectre**). Мост слушает события из партии Long Story Short и передаёт их сюда для обработки на карте Atlas.
 
 **Возможности интеграции:**
 - **Атаки и урон из LSS**: бросок атаки из листа LSS передаётся в CC, мастер кликает по цели — плагин проверяет КЗ и ждёт урон из LSS (либо применяет готовый результат).
-- **Лечение из LSS**: заклинания лечения («Лечащее слово» и т.п.) передаются, клик выбирает токен, которому восстанавливают ОЗ. Работает во всех режимах.
+- **Критические попадания из LSS**: натуральная 20 передаётся мостом как признак `crit`, применение крита настраивается правилом в настройках (удвоенные кости или обычные + максимум).
+- **Лечение из LSS**: заклинания лечения («Лечащее слово» и т.п.) передаются, клик выбирает токен, которому восстанавливают ОЗ. Работает во всех режимах. **Массовое лечение** («Множественное лечащее слово», «Молебен лечения» и др.) поддерживает до 6 целей — итог LSS применяется каждой цели.
 - **Заклинания области (AoE) из LSS**: «Огненный шар», «Конус холода» распознаются мостом и открывают рисование шаблона области прямо с карты.
   - Режим **Оба / LSS**: урон берётся из результата LSS, а спасбросок **игроки** бросают вручную в LSS (CC ловит и применяет урон); **NPC** бросают спас автоматически из своего статблока Atlas.
   - Режим **Atlas**: CC сам бросает и спас, и урон нативно.
-- **Режимы**: «Оба» (кубики Atlas + результат LSS), «Только LSS» (без дублирующих кубиков), «Только Atlas» (CC работает сам, мост не вмешивается в обычные броски).
+- **Режимы**: «Оба» (кубики Atlas + результат LSS), «Только LSS» (без дублирующих кубиков), «Только Atlas» (CC работает сам, мост не вмешивается в обычные броски). Мост работает в режиме **«Внешние броски»** (external): он бросает броски LSS костями Atlas и возвращает результат.
 
 **Как определить «игрок» vs «NPC»**: CC считает статблок статблоком игрока, если в нём есть маркер `персонаж`/`игрок`/`player`/`pc`/`character` в полях `tags`, `category`, `role`, `kind`, `type` или `subtype`. Иначе — NPC (спас из своей статблока).
 
@@ -22,7 +23,7 @@
 
 > **В разработке.** У Atlas пока нет публичного API для этого. Плагин читает внутреннее состояние вью Atlas, поэтому обновление Atlas может его сломать. Он никогда не изменяет файлы или код Atlas: отключите его — и Atlas работает как прежде.
 
-Протестировано с Atlas VTT 0.22.x. Работает со статблоками на английском, испанском и русском, а интерфейс следует за языком Obsidian (английский, испанский или русский).
+Протестировано с Atlas VTT 0.22.x и 0.23.x. Работает со статблоками на английском, испанском и русском, а интерфейс следует за языком Obsidian (английский, испанский или русский).
 
 ## Что умеет
 
@@ -48,7 +49,7 @@
 
 Каждый результат появляется небольшой карточкой на карте и в журнале бросков Atlas.
 
-## Установка (бета, через BRAT)
+## Установка (через BRAT или вручную)
 
 1. Установите **BRAT** из плагинов сообщества Obsidian.
 2. BRAT → *Add beta plugin* → вставьте `https://github.com/HarrowedSpectre/atlas-combat-companion-ru`.
@@ -62,7 +63,7 @@
 
 ## Настройки
 
-Язык · прицельные атаки вкл/выкл · автоматическое лечение вкл/выкл · правило критического попадания · бросать костями Atlas · эффект взрыва · удалять шаблон после разрешения · записывать в журнал бросков Atlas · секунд на выбор цели.
+Язык · прицельные атаки вкл/выкл · автоматическое лечение вкл/выкл · обрабатывать нативные броски статблоков · правило критического попадания · бросать костями Atlas · эффект взрыва · удалять шаблон после разрешения · записывать в журнал бросков Atlas · секунд на выбор цели.
 
 ## Обратная связь
 
@@ -82,9 +83,11 @@ Combat automation for [Atlas VTT](https://atlas-vtt.dev) in Obsidian. Roll an at
 
 > **Work in progress.** Atlas has no public API for this yet. The plugin reads Atlas' internal view state, so an Atlas update may break it. It never changes Atlas' files or code: disable it and Atlas works exactly as before.
 
-Tested with Atlas VTT 0.22.x. Works with English, Spanish and Russian statblocks, and the interface follows Obsidian's language (English, Spanish or Russian).
+Tested with Atlas VTT 0.22.x and 0.23.x. Works with English, Spanish and Russian statblocks, and the interface follows Obsidian's language (English, Spanish or Russian).
 
 **Install:** install **BRAT** from Obsidian's community plugins → BRAT → *Add beta plugin* → paste `https://github.com/HarrowedSpectre/atlas-combat-companion-ru` → enable **Atlas Combat Companion** in *Settings → Community plugins*. Manual install: copy `main.js`, `manifest.json` and `styles.css` from the latest release to `<your vault>/.obsidian/plugins/atlas-combat-companion/`.
+
+> **LSS integration (v0.3.1):** this fork extends the **LSS → Atlas** bridge (`lss-atlas-bridge` by **HarrowedSpectre**). Attacks, damage and healing from a Long Story Short sheet are handled on the Atlas map, including critical hits and mass healing for up to 6 targets.
 
 ## License
 
