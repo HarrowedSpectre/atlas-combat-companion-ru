@@ -566,12 +566,26 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели.`);
         } else {
           // Только урон: клик по токену-цели, урон применяется (никогда не считается атакой).
-          this.setPending({
-            kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
-            damage: lssDmg.value, label: lssDmg.label,
-            message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: урон ${lssDmg.value}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
-          });
-          new Notice(`Atlas Combat Companion: урон LSS ${lssDmg.value} — кликните по цели.`);
+          const hitDamages = Array.isArray(evt.hitDamages)
+            ? evt.hitDamages.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+            : [];
+          if (hitDamages.length > 1) {
+            // Несколько попаданий (например, Волшебная стрела): по одному клику на каждый заряд.
+            this.setPending({
+              kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
+              damage: hitDamages[0], label: lssDmg.label,
+              damages: hitDamages.slice(), hitsTotal: hitDamages.length,
+              message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: попадание 1/${hitDamages.length} — урон ${hitDamages[0]}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+            });
+            new Notice(`Atlas Combat Companion: ${evt.abilityName || 'урон'} — ${hitDamages.length} попаданий, урон ${hitDamages[0]}. Кликните цель.`);
+          } else {
+            this.setPending({
+              kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
+              damage: lssDmg.value, label: lssDmg.label,
+              message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: урон ${lssDmg.value}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+            });
+            new Notice(`Atlas Combat Companion: урон LSS ${lssDmg.value} — кликните по цели.`);
+          }
         }
         return;
       }
@@ -580,7 +594,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       const src = { tokenId: tok?.id, tokenName: name, statblockPath: tok?.statblockPath, abilityName: evt.abilityName };
       this.setPending({
         kind: 'attack', view, src, attacker, nat: Number(evt.nat) ?? null, total: Number(evt.total),
-        dmg: null, awaitBridgeDamage: true, abilityName: evt.abilityName || L('Attack', 'Ataque', 'Атака'),
+        dmg: null, awaitBridgeDamage: true, crit: !!evt.crit, abilityName: evt.abilityName || L('Attack', 'Ataque', 'Атака'),
         message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: ${evt.total}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
       });
       new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели; затем бросьте урон в LSS.`);
@@ -598,8 +612,26 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       if (p.attacker && tok.id === p.attacker.id) return; // clicked the attacker itself
       window.clearTimeout(p.timer); this.pending = null;
       if (p.lssDamage) {
-        // Атака + урон из LSS в одном пакете: применяем урон к цели напрямую (без переброса костей).
-        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: !!p.crit, abilityName: p.abilityName || 'Урон (LSS)' }, p.lssDamage.value, esc(p.lssDamage.label));
+        // Атака + урон из LSS в одном пакете: проверяем КЗ цели, затем применяем урон LSS.
+        const tfm = fmOf(this.app, tok.statblockPath);
+        const ac = acOf(tfm);
+        const nat = p.nat;
+        if (ac === null) {
+          this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs unknown AC', 'vs CA desconocida', 'против неизвестной КЗ')}.`, 'is-warn');
+          return;
+        }
+        const nat20 = nat === 20;
+        const hit = nat20 || (nat !== 1 && p.total >= ac);
+        const crit = (!!p.crit || nat20) && hit;
+        if (!hit) {
+          this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}: <b>${L('miss', 'falla', 'промах')}</b>${nat === 1 ? L(' (natural 1)', ' (1 natural)', ' (натуральная 1)') : ''}.`, 'is-miss');
+          return;
+        }
+        this.applyDamageRoll(view, {
+          attacker: p.attacker, target: tok, crit,
+          abilityName: p.abilityName || 'Урон (LSS)',
+          header: `${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}`,
+        }, p.lssDamage.value, esc(p.lssDamage.label));
         this.renderOverlays();
       } else if (p.awaitBridgeDamage) {
         // Атака LSS: проверяем по КЗ цели попадание/промах, при попадании ждём урон из LSS.
@@ -610,8 +642,9 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs unknown AC', 'vs CA desconocida', 'против неизвестной КЗ')}.`, 'is-warn');
           return;
         }
-        const crit = nat === 20;
-        const hit = crit || (nat !== 1 && p.total >= ac);
+        const nat20 = nat === 20;
+        const hit = nat20 || (nat !== 1 && p.total >= ac);
+        const crit = (!!p.crit || nat20) && hit;
         if (!hit) {
           this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}: <b>${L('miss', 'falla', 'промах')}</b>${nat === 1 ? L(' (natural 1)', ' (1 natural)', ' (натуральная 1)') : ''}.`, 'is-miss');
           return;
@@ -626,7 +659,23 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       }
     } else if (p.kind === 'lss-damage') {
       // Урон из LSS: применяем к выбранному токену напрямую, без повторного броска костей.
-      window.clearTimeout(p.timer); this.pending = null;
+      window.clearTimeout(p.timer);
+      if (Array.isArray(p.damages) && p.damages.length > 0) {
+        const value = Number(p.damages.shift());
+        const totalHits = p.hitsTotal || (p.damages.length + 1);
+        const done = totalHits - p.damages.length;
+        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, value, esc(String(value)));
+        this.renderOverlays();
+        if (p.damages.length > 0) {
+          p.timer = window.setTimeout(() => { if (this.pending === p) this.cancelPending(L('Time is up to pick a target.', 'Se acabó el tiempo para elegir objetivo.', 'Время на выбор цели истекло.')); }, this.settings.targetTimeout * 1000);
+          p.damage = p.damages[0];
+          new Notice(`Atlas Combat Companion: попадание ${done}/${totalHits} (урон ${value}). Осталось: ${p.damages.length}, следующий урон ${p.damages[0]} — кликните цель.`);
+          return;
+        }
+        this.pending = null;
+        return;
+      }
+      this.pending = null;
       this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.damage, esc(p.label || String(p.damage)));
       this.renderOverlays();
     } else if (p.kind === 'heal') {
@@ -664,8 +713,9 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       this.addCard(`<b>${who}</b><br>${p.total} ${L('vs unknown AC (the token has no statblock with <code>ac</code>). Your call.', 'contra CA desconocida (el token no tiene ficha con <code>ac</code>). Decide tú.', 'против неизвестной КЗ (у токена нет статблока с <code>ac</code>). Решите сами.')}`, 'is-warn');
       return;
     }
-    const crit = p.nat === 20;
-    const hit = crit || (p.nat !== 1 && p.total >= ac);
+    const nat20 = p.nat === 20;
+    const hit = nat20 || (p.nat !== 1 && p.total >= ac);
+    const crit = (!!p.crit || nat20) && hit;
     if (!hit) {
       this.addCard(`<b>${who}</b><br>${p.total} ${L('vs AC', 'contra CA', 'против КЗ')} ${ac}: <b>${L('miss', 'falla', 'промах')}</b>${p.nat === 1 ? L(' (natural 1)', ' (1 natural)', ' (натуральная 1)') : ''}.`, 'is-miss');
       this.logRoll(view, { formula: `${L('Attack', 'Ataque', 'Атака')} ${p.total} vs ${L('AC', 'CA', 'КЗ')} ${ac}`, total: p.total, rolls: [], label: `${p.abilityName}: ${L('misses', 'falla contra', 'промахивается по')} ${target.name}`, src: p.src });
@@ -1280,7 +1330,7 @@ class AccSettings extends PluginSettingTab {
     new Setting(c).setName(L('Language', 'Idioma', 'Язык')).setDesc(L('Reload the plugin after changing it.', 'Recarga el plugin después de cambiarlo.', 'Перезагрузите плагин после изменения.')).addDropdown((d) => d.addOptions({ auto: L('Same as Obsidian', 'Como Obsidian', 'Как в Obsidian'), en: 'English', es: 'Español', ru: 'Русский' }).setValue(s.language).onChange((v) => { s.language = v; save(); }));
     new Setting(c).setName(L('Targeted attacks', 'Ataques con objetivo', 'Атаки с целью')).setDesc(L('After an attack roll from a statblock, click the target: it is compared with its AC, damage is rolled and subtracted.', 'Tras una tirada de ataque de una ficha, clicas al objetivo y se compara con su CA, se tira el daño y se resta.', 'После броска атаки из статблока кликните по цели: результат сравнивается с её КЗ, бросается урон и вычитается.')).addToggle((t) => t.setValue(s.autoAttack).onChange((v) => { s.autoAttack = v; save(); }));
     new Setting(c).setName(L('Automatic healing', 'Curación automática', 'Автоматическое лечение')).setDesc(L('Rolls of traits that restore HP are added (to yourself, or to the token you click).', 'Las tiradas de rasgos que recuperan PG se suman (a uno mismo, o al token que clicas).', 'Броски способностей, восстанавливающих ОЗ, прибавляются (вам или токену, по которому кликнете).')).addToggle((t) => t.setValue(s.autoHeal).onChange((v) => { s.autoHeal = v; save(); }));
-    new Setting(c).setName(L('Handle native statblock rolls in both/LSS mode', 'Procesar tiradas nativas de fichas en modo both/LSS', 'Обрабатывать нативные броски статблоков')).setDesc(L('When ON, rolls you make from an Atlas statblock are also handled (attack/heal) while the LSS bridge "both"/"lss" mode is active. LSS-only rolls through the bridge are always handled.', 'ON: las tiradas desde una ficha de Atlas también se procesan (ataque/curación) con el modo puente LSS "both"/"lss". Las tiradas solo-LSS vía puente siempre se procesan.', 'При ВКЛ броски из статблока Atlas также обрабатываются (атака/лечение). Броски только-LSS через мост обрабатываются всегда.')).addToggle((t) => t.setValue(s.nativeStatblocks).onChange((v) => { s.nativeStatblocks = v; save(); }));
+    new Setting(c).setName(L('Handle native statblock rolls in both/LSS mode', 'Procesar tiradas nativas de fichas en modo both/LSS', 'Обрабатывать нативные броски статблоков в режимах Оба/LSS')).setDesc(L('When ON, rolls you make from an Atlas statblock are also handled (attack/heal) while the LSS bridge "both"/"lss" mode is active. LSS-only rolls through the bridge are always handled.', 'ON: las tiradas desde una ficha de Atlas también se procesan (ataque/curación) con el modo puente LSS "both"/"lss". Las tiradas solo-LSS vía puente siempre se procesan.', 'При ВКЛ броски из статблока Atlas также обрабатываются (атака/лечение) в режимах моста «Оба»/«LSS». Броски только-LSS через мост обрабатываются всегда.')).addToggle((t) => t.setValue(s.nativeStatblocks).onChange((v) => { s.nativeStatblocks = v; save(); }));
     new Setting(c).setName(L('Critical hit rule', 'Regla de crítico', 'Правило критического попадания')).addDropdown((d) => d.addOptions({ double: L('Rules as written: roll twice the dice', 'Oficial: tirar el doble de dados', 'По правилам: бросать вдвое больше костей'), max: L('House rule: normal dice + extra dice at max', 'De la casa: dados normales + dados extra al máximo', 'Свой вариант: обычные кости + доп. кости по максимуму') }).setValue(s.critRule).onChange((v) => { s.critRule = v; save(); }));
     new Setting(c).setName(L("Roll damage with Atlas' animated dice", 'Tirar el daño con los dados animados de Atlas', 'Бросать урон анимированными костями Atlas')).addToggle((t) => t.setValue(s.atlasDice).onChange((v) => { s.atlasDice = v; save(); }));
     new Setting(c).setName(L('Burst effect on area spells', 'Efecto de explosión en las áreas', 'Эффект взрыва для областей')).addToggle((t) => t.setValue(s.explode).onChange((v) => { s.explode = v; save(); }));
