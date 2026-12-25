@@ -170,6 +170,25 @@ function damageMultiplier(fm, type) {
   return { mult: 1, note: '' };
 }
 function applyMult(amount, m) { return m.mult === 0.5 ? Math.floor(amount / 2) : amount * m.mult; }
+/** Apply LSS damage parts ({total, formula, type}) to a statblock with resistances/immunities/vulnerabilities. */
+function applyDamageParts(fm, parts) {
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  let total = 0; const bits = [];
+  for (const part of parts) {
+    const n = Number(part && part.total);
+    if (!Number.isFinite(n)) continue;
+    const base = Math.max(0, Math.trunc(n));
+    const rawType = part && part.type ? String(part.type).trim() : '';
+    const type = rawType ? (damageTypeIn(rawType) ?? DAMAGE_TYPES[norm(rawType)] ?? rawType) : null;
+    const m = damageMultiplier(fm, type);
+    const got = applyMult(base, m);
+    total += got;
+    const f = part && part.formula ? `${esc(String(part.formula))} = ` : '';
+    bits.push(`${f}${base}${type ? ' ' + esc(typeLabel(type)) : ''}${m.note ? ` → <b>${got}</b> (${m.note})` : ''}`);
+  }
+  if (!bits.length) return null;
+  return { total, detail: bits.join(' + ') + (bits.length > 1 ? ` = <b>${total}</b>` : '') };
+}
 
 const HEAL_VERB = /(recupera|cura|sana|restablece|recobra|regenera|regains?|heals?|restores?|лечение?|исцеление?|восстанавл\w+|лечит\w*|исцеля\w+|восполня\w+|регенериру\w+|обновля\w+|возвраща\w+)/i;
 const HP_WORD = /(\bPG\b|puntos de golpe|\bHP\b|hit points|(?:^|[^а-яa-z])оз(?:$|[^а-яa-z])|очк\w*\s+здоров\w*|хит\w*|здоровъ\w*)/i;
@@ -497,7 +516,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
    */
   receiveFromBridge(evt) {
     try {
-      if (!evt || (!evt.aoe && typeof evt.total !== 'number' && typeof evt.damageTotal !== 'number' && typeof evt.healTotal !== 'number')) return;
+      if (!evt || (!evt.aoe && typeof evt.total !== 'number' && typeof evt.damageTotal !== 'number' && typeof evt.healTotal !== 'number' && typeof evt.tempHpTotal !== 'number')) return;
       // Режим «только Atlas»: мостовые броски не принимаем, КРОМЕ AoE — CC обработает его нативно
       // (bridgeSave:false из моста → CC сам кидает спас и урон из статблока).
       if (this.lssMode === 'atlas' && !evt.healOnly && !evt.aoe) return;
@@ -514,6 +533,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           half: !!evt.half, caster: evt.attacker,
           bridgeDmg: (typeof evt.bridgeDmg === 'number' ? evt.bridgeDmg : null),
           bridgeSave: !!evt.bridgeSave, // false в режиме Atlas → нативный путь CC
+          damageParts: Array.isArray(evt.damageParts) ? evt.damageParts : null,
         });
         return;
       }
@@ -530,6 +550,16 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       const lssHeal = (evt.healTotal != null && typeof evt.healTotal === 'number')
         ? { value: Number(evt.healTotal), label: evt.healFormula ? `${evt.healFormula} = ${evt.healTotal}` : String(evt.healTotal) }
         : null;
+
+      if (typeof evt.tempHpTotal === 'number' && evt.tempHpTotal > 0) {
+        const amount = Math.max(0, Math.floor(evt.tempHpTotal));
+        this.setPending({
+          kind: 'temp', view, amount, label: evt.abilityName || 'Временные HP',
+          message: `🛡️ ${name} · ${evt.abilityName || 'Временные HP'}: ${amount} вр. ОЗ. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
+        });
+        new Notice(`Atlas Combat Companion: временные HP ${amount} — кликните по токену.`);
+        return;
+      }
 
       if (lssHeal) {
         // Лечение из моста: клик по токену, которому восстанавливают HP.
@@ -550,7 +580,10 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         if (this._bridgeTarget && !(typeof evt.total === 'number')) {
           const t = this._bridgeTarget; this._bridgeTarget = null;
           // Крит из моста (LSS уже посчитал удвоенные кости урона) — только оформление карточки.
-          this.applyDamageRoll(view, { attacker, target: t, crit: !!evt.crit, abilityName: evt.abilityName || 'Урон (LSS)' }, lssDmg.value, esc(lssDmg.label));
+          const calc = applyDamageParts(fmOf(this.app, t.statblockPath), evt.damageParts);
+          const amount = calc ? calc.total : lssDmg.value;
+          const detail = calc ? `${esc(lssDmg.label)} → ${calc.detail}` : esc(lssDmg.label);
+          this.applyDamageRoll(view, { attacker, target: t, crit: !!evt.crit, abilityName: evt.abilityName || 'Урон (LSS)' }, amount, detail);
           this.renderOverlays();
           return;
         }
@@ -561,6 +594,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
             kind: 'attack', view, src, attacker, nat: Number(evt.nat) ?? null, total: Number(evt.total),
             dmg: null, abilityName: evt.attackAbility || evt.abilityName || L('Attack', 'Ataque', 'Атака'),
             lssDamage: lssDmg, crit: !!evt.crit,
+            damageParts: Array.isArray(evt.damageParts) ? evt.damageParts : null,
             message: `⚔️ ${name} (LSS) · ${evt.attackAbility || ''}: ${evt.total}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
           });
           new Notice(`Atlas Combat Companion: атака LSS от «${name}» — кликните по цели.`);
@@ -575,6 +609,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
               kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
               damage: hitDamages[0], label: lssDmg.label,
               damages: hitDamages.slice(), hitsTotal: hitDamages.length,
+              damageParts: Array.isArray(evt.damageParts) ? evt.damageParts : null,
               message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: попадание 1/${hitDamages.length} — урон ${hitDamages[0]}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
             });
             new Notice(`Atlas Combat Companion: ${evt.abilityName || 'урон'} — ${hitDamages.length} попаданий, урон ${hitDamages[0]}. Кликните цель.`);
@@ -582,6 +617,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
             this.setPending({
               kind: 'lss-damage', view, attacker, abilityName: evt.abilityName,
               damage: lssDmg.value, label: lssDmg.label,
+              damageParts: Array.isArray(evt.damageParts) ? evt.damageParts : null,
               message: `⚔️ ${name} (LSS) · ${evt.abilityName || ''}: урон ${lssDmg.value}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
             });
             new Notice(`Atlas Combat Companion: урон LSS ${lssDmg.value} — кликните по цели.`);
@@ -627,11 +663,14 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           this.addCard(`<b>${esc(p.attacker?.name ?? '')} → ${esc(tok.name)}</b><br>${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}: <b>${L('miss', 'falla', 'промах')}</b>${nat === 1 ? L(' (natural 1)', ' (1 natural)', ' (натуральная 1)') : ''}.`, 'is-miss');
           return;
         }
+        const hitCalc = applyDamageParts(tfm, p.damageParts);
+        const hitAmount = hitCalc ? hitCalc.total : p.lssDamage.value;
+        const hitDetail = hitCalc ? `${esc(p.lssDamage.label)} → ${hitCalc.detail}` : esc(p.lssDamage.label);
         this.applyDamageRoll(view, {
           attacker: p.attacker, target: tok, crit,
           abilityName: p.abilityName || 'Урон (LSS)',
           header: `${p.total} ${L('vs AC', 'vs CA', 'против КЗ')} ${ac}`,
-        }, p.lssDamage.value, esc(p.lssDamage.label));
+        }, hitAmount, hitDetail);
         this.renderOverlays();
       } else if (p.awaitBridgeDamage) {
         // Атака LSS: проверяем по КЗ цели попадание/промах, при попадании ждём урон из LSS.
@@ -664,7 +703,11 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         const value = Number(p.damages.shift());
         const totalHits = p.hitsTotal || (p.damages.length + 1);
         const done = totalHits - p.damages.length;
-        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, value, esc(String(value)));
+        const part = Array.isArray(p.damageParts) && p.damageParts[0] ? [{ total: value, formula: '', type: p.damageParts[0].type }] : null;
+        const calc = applyDamageParts(fmOf(this.app, tok.statblockPath), part);
+        const amount = calc ? calc.total : value;
+        const detail = calc ? calc.detail : esc(String(value));
+        this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, amount, detail);
         this.renderOverlays();
         if (p.damages.length > 0) {
           p.timer = window.setTimeout(() => { if (this.pending === p) this.cancelPending(L('Time is up to pick a target.', 'Se acabó el tiempo para elegir objetivo.', 'Время на выбор цели истекло.')); }, this.settings.targetTimeout * 1000);
@@ -676,7 +719,10 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         return;
       }
       this.pending = null;
-      this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, p.damage, esc(p.label || String(p.damage)));
+      const calc = applyDamageParts(fmOf(this.app, tok.statblockPath), p.damageParts);
+      const amount = calc ? calc.total : p.damage;
+      const detail = calc ? calc.detail : esc(p.label || String(p.damage));
+      this.applyDamageRoll(view, { attacker: p.attacker, target: tok, crit: false, abilityName: p.abilityName || 'Урон (LSS)' }, amount, detail);
       this.renderOverlays();
     } else if (p.kind === 'heal') {
       // Лечение: применяем результат к кликнутому токену.
@@ -701,6 +747,13 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       window.clearTimeout(p.timer); this.pending = null;
       this.applyHeal(view, tok, p.amount, p.label);
       this.renderOverlays();
+    } else if (p.kind === 'temp') {
+      window.clearTimeout(p.timer); this.pending = null;
+      const cur = this.getTemp(view, tok.id);
+      const next = Math.max(cur, Number(p.amount) || 0);
+      this.setTemp(view, tok.id, next);
+      this.renderOverlays();
+      this.addCard(`<b>${esc(p.label || 'Временные HP')}</b> → ${esc(tok.name)}: ${cur} → ${next}`, 'is-hit');
     }
   }
 
@@ -774,10 +827,23 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const st = view.store.getState();
     const tok = st.objects?.tokens?.[id];
     const dmg = typeof rec.spell.bridgeDmg === 'number' ? rec.spell.bridgeDmg : 0;
-    const base = saved && rec.spell.half ? Math.floor(dmg / 2) : (saved ? 0 : dmg);
-    const mm = damageMultiplier(fmOf(this.app, tok?.statblockPath), rec.spell.type ? (DAMAGE_TYPES[norm(rec.spell.type)] ?? rec.spell.type) : null);
-    const amount = applyMult(base, mm);
-    this.addCard(`🎯 <b>${esc(tok?.name ?? e.attacker)}</b>${mm.note && base > 0 ? ` · ${mm.note}: ${base} → ${amount}` : ''} ${saved ? L('<b>успех</b> (половина)', '<b>éxito</b> (mitad)', '<b>success</b> (half)') : L('<b>провал</b> (полный)', '<b>fallo</b> (completo)', '<b>fail</b> (full)')}: ${this.changeHP(view, id, -amount)}`, 'is-aoe');
+    const tfm = fmOf(this.app, tok?.statblockPath);
+    let amount = 0; let note = ''; let handled = false;
+    if (Array.isArray(rec.spell.damageParts) && rec.spell.damageParts.length) {
+      const calc = applyDamageParts(tfm, rec.spell.damageParts);
+      if (calc) {
+        amount = saved ? (rec.spell.half ? Math.floor(calc.total / 2) : 0) : calc.total;
+        note = calc.detail || '';
+        handled = true;
+      }
+    }
+    if (!handled) {
+      const base = saved && rec.spell.half ? Math.floor(dmg / 2) : (saved ? 0 : dmg);
+      const mm = damageMultiplier(tfm, rec.spell.type ? (DAMAGE_TYPES[norm(rec.spell.type)] ?? rec.spell.type) : null);
+      amount = applyMult(base, mm);
+      if (mm.note && base > 0) note = `${mm.note}: ${base} → ${amount}`;
+    }
+    this.addCard(`🎯 <b>${esc(tok?.name ?? e.attacker)}</b>${note ? ` · ${note}` : ''} ${saved ? L('<b>успех</b> (половина)', '<b>éxito</b> (mitad)', '<b>success</b> (half)') : L('<b>провал</b> (полный)', '<b>fallo</b> (completo)', '<b>fail</b> (full)')}: ${this.changeHP(view, id, -amount)}`, 'is-aoe');
     delete map[id];
   }
 
@@ -1172,10 +1238,22 @@ module.exports = class AtlasCombatCompanion extends Plugin {
           if (!fm) txt += L(' (no statblock: bonus 0)', ' (sin ficha: bono 0)', ' (нет статблока: бонус 0)');
         }
         if (dmg) {
-          const base = saved ? (spell.half ? Math.floor(dmg.total / 2) : 0) : dmg.total;
-          const mm = damageMultiplier(fmOf(this.app, t.statblockPath), dtype);
-          const amount = applyMult(base, mm);
-          if (mm.note && base > 0) txt += ` · ${mm.note}: ${base} → ${amount}`;
+          const tfm = fmOf(this.app, t.statblockPath);
+          let amount = 0; let handled = false;
+          if (spell.bridgeDmg != null && Array.isArray(spell.damageParts) && spell.damageParts.length) {
+            const calc = applyDamageParts(tfm, spell.damageParts);
+            if (calc) {
+              amount = saved ? (spell.half ? Math.floor(calc.total / 2) : 0) : calc.total;
+              if (calc.detail) txt += ` · ${calc.detail}`;
+              handled = true;
+            }
+          }
+          if (!handled) {
+            const base = saved ? (spell.half ? Math.floor(dmg.total / 2) : 0) : dmg.total;
+            const mm = damageMultiplier(tfm, dtype);
+            amount = applyMult(base, mm);
+            if (mm.note && base > 0) txt += ` · ${mm.note}: ${base} → ${amount}`;
+          }
           if (amount > 0) txt += ' · ' + this.changeHP(view, id, -amount).replace(esc(t.name) + ': ', '');
           else txt += L(' · no damage', ' · sin daño', ' · без урона');
         } else if (!saved && spell.effect) txt += ' · ' + esc(spell.effect);
@@ -1340,4 +1418,4 @@ class AccSettings extends PluginSettingTab {
   }
 }
 
-module.exports.__test = { damagePartsFromDesc, damageMultiplier, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, setLang: (l) => { LANG = l; } };
+module.exports.__test = { damagePartsFromDesc, damageMultiplier, applyDamageParts, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, setLang: (l) => { LANG = l; } };
