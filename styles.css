@@ -34,3 +34,14 @@
 .acc-burst-shadow { mix-blend-mode: multiply; background: radial-gradient(circle, #1a0b33 0%, rgba(70, 30, 140, .8) 45%, rgba(40, 0, 90, 0) 74%); }
 .acc-burst-mist { background: radial-gradient(circle, rgba(255,255,255,.9) 0%, rgba(200,230,200,.6) 45%, rgba(150,200,150,0) 74%); }
 @keyframes acc-burst { 0% { transform: scale(.05); opacity: 1; } 35% { transform: scale(1.05); opacity: 1; } 100% { transform: scale(1.25); opacity: 0; } }
+
+/* Форма обратной связи */
+.acc-feedback-modal { min-width: min(560px, 90vw); }
+.acc-feedback-intro { margin: 0 0 12px; color: var(--text-muted); }
+.acc-feedback-modal .acc-feedback-field { flex-direction: column; align-items: stretch; gap: 4px; }
+.acc-feedback-modal .acc-feedback-field .setting-item-control { width: 100%; justify-content: flex-start; }
+.acc-feedback-input { width: 100%; box-sizing: border-box; }
+.acc-feedback-modal textarea.acc-feedback-input { min-height: 90px; resize: vertical; font-family: var(--font-interface); }
+.acc-feedback-environment { margin: 8px 0 12px; }
+.acc-feedback-environment pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--background-secondary); font-size: 12px; white-space: pre-wrap; }
+.acc-feedback-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

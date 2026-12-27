@@ -9,9 +9,10 @@
  */
 'use strict';
 const obsidian = require('obsidian');
-const { Plugin, Notice, ItemView, Modal, PluginSettingTab, Setting, TFile } = obsidian;
+const { Plugin, Notice, ItemView, Modal, PluginSettingTab, Setting, TFile, Platform, apiVersion } = obsidian;
 
 const OWN_ROLL = 'roll_acc_';
+const FEEDBACK_REPOSITORY = 'HarrowedSpectre/atlas-combat-companion-ru';
 
 const DEFAULTS = {
   language: 'auto',        // auto | en | es | ru
@@ -56,6 +57,72 @@ const fixMinus = (s) => String(s ?? '').replace(/[−–]/g, '-');
 const rnd = (n) => 1 + Math.floor(Math.random() * n);
 const sgn = (n) => (n >= 0 ? '+' + n : String(n));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ───────────────────────── feedback form ─────────────────────────
+function getAtlasVersion(app) {
+  try {
+    const registry = app?.plugins;
+    const plugin = registry?.plugins?.['atlas-vtt'];
+    const apiVersion = plugin?.api?.atlasVersion;
+    if (typeof apiVersion === 'string' && apiVersion.trim()) return apiVersion.trim();
+    const version = plugin?.manifest?.version;
+    if (typeof version === 'string' && version.trim()) return version.trim();
+    const manifestVersion = registry?.manifests?.['atlas-vtt']?.version;
+    if (typeof manifestVersion === 'string' && manifestVersion.trim()) return manifestVersion.trim();
+  } catch (e) {}
+  return null;
+}
+
+function feedbackEnvironment(app, manifest) {
+  let os = 'Unknown OS';
+  try {
+    if (Platform.isWin) os = 'Windows';
+    else if (Platform.isMacOS) os = 'macOS';
+    else if (Platform.isLinux) os = 'Linux';
+  } catch (e) {}
+  const proc = typeof globalThis !== 'undefined' ? globalThis.process : undefined;
+  const version = typeof manifest?.version === 'string' ? manifest.version : '';
+  const api = typeof apiVersion === 'string' ? apiVersion : '';
+  const electron = proc?.versions?.electron;
+  const obsidian = electron ? `${api} (Electron ${electron})` : api;
+  const system = proc?.arch ? `${os} ${proc.arch}` : os;
+  const lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'unknown';
+  const atlas = getAtlasVersion(app) || L('not detected', 'no detectado', 'не обнаружен');
+  return [
+    `- ${manifest?.name || 'Atlas Combat Companion'}: ${version}`,
+    `- Obsidian: ${obsidian}`,
+    `- System: ${system}, language ${lang}`,
+    `- Atlas VTT: ${atlas}`,
+  ].join('\n');
+}
+
+/** Текст обращения для GitHub: только содержимое, без служебных заголовков. */
+function feedbackReportBody(report) {
+  const descTitle = report.type === 'feature'
+    ? L('What would you like to improve', 'Qué te gustaría mejorar', 'Что хотелось бы улучшить')
+    : L('What happened', 'Qué ocurrió', 'Что произошло');
+  const stepsTitle = report.type === 'feature'
+    ? L('How it could work', 'Cómo podría funcionar', 'Как это могло бы работать')
+    : L('Steps to reproduce', 'Pasos para reproducir', 'Шаги воспроизведения');
+  const lines = [`## ${descTitle}`, '', String(report.description ?? '').trim()];
+  if (String(report.steps ?? '').trim()) lines.push('', `## ${stepsTitle}`, '', String(report.steps).trim());
+  if (String(report.environment ?? '').trim()) {
+    lines.push('', `## ${L('Environment', 'Entorno', 'Окружение')}`, '', String(report.environment).trim());
+  }
+  return `${lines.join('\n').trim()}\n`;
+}
+
+function buildFeedbackIssueUrl(report) {
+  const url = new URL(`https://github.com/${FEEDBACK_REPOSITORY}/issues/new`);
+  url.searchParams.set('title', String(report.title ?? '').trim());
+  url.searchParams.set('body', feedbackReportBody(report));
+  url.searchParams.set('labels', report.type === 'feature' ? 'enhancement' : 'bug');
+  return url.toString();
+}
+
+function formatFeedbackForClipboard(report) {
+  return `# ${String(report.title ?? '').trim()}\n\n${feedbackReportBody(report)}`;
+}
 
 function abilityIndex(word) {
   const w = norm(word);
@@ -1398,6 +1465,90 @@ class AdjustModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+class FeedbackModal extends Modal {
+  constructor(app, manifest) {
+    super(app);
+    this.manifest = manifest || {};
+    this.type = 'bug';
+    this.title = '';
+    this.description = '';
+    this.steps = '';
+    this.includeEnvironment = true;
+    this.environment = feedbackEnvironment(app, this.manifest);
+    this.descriptionSetting = null;
+    this.stepsSetting = null;
+    this.environmentSummary = null;
+    this.environmentPre = null;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle(L('Feedback', 'Comentarios', 'Обратная связь'));
+    if (this.modalEl?.addClass) this.modalEl.addClass('acc-feedback-modal');
+    contentEl.addClass('acc-modal');
+    contentEl.createEl('p', { cls: 'acc-feedback-intro', text: L('Describe an error or suggest an improvement. After clicking “Open on GitHub”, a new issue page in the plugin repository opens with the fields filled in — check the text and press “Create issue”.', 'Describe un error o propón una mejora. Al pulsar «Abrir en GitHub» se abrirá la página de una nueva incidencia en el repositorio del plugin con los campos rellenos: revisa el texto y pulsa «Create issue».', 'Опишите ошибку или предложите улучшение. После нажатия «Открыть на GitHub» откроется страница нового обращения в репозитории плагина с заполненными полями — проверьте текст и нажмите «Create issue».') });
+    new Setting(contentEl).setName(L('Request type', 'Tipo de solicitud', 'Тип обращения')).setClass('acc-feedback-field').addDropdown((d) => d.addOptions({ bug: L('Error or defect', 'Error o defecto', 'Ошибка или недоработка'), feature: L('Improvement request', 'Solicitud de mejora', 'Запрос на улучшение') }).setValue(this.type).onChange((v) => { this.type = v === 'feature' ? 'feature' : 'bug'; this.applyWording(); }));
+    new Setting(contentEl).setName(L('Title', 'Título', 'Заголовок')).setDesc(L('A short summary — this becomes the GitHub issue title.', 'Resumen corto: será el título de la incidencia en GitHub.', 'Коротко о сути — это будет заголовком обращения на GitHub.')).setClass('acc-feedback-field').addText((t) => {
+      t.inputEl.addClass('acc-feedback-input');
+      t.inputEl.maxLength = 120;
+      t.setPlaceholder(L('For example: damage is not applied to the target', 'Por ejemplo: el daño no se aplica al objetivo', 'Например: не применяется урон по цели')).onChange((v) => { this.title = v; });
+    });
+    this.descriptionSetting = this.createFeedbackTextarea(L('What happened?', '¿Qué ocurrió?', 'Что произошло?'), L('What did you do, what did you expect, and what happened instead?', '¿Qué hiciste, qué esperabas y qué ocurrió en realidad?', 'Что вы сделали, чего ожидали и что произошло вместо этого?'), 6, (v) => { this.description = v; });
+    this.stepsSetting = this.createFeedbackTextarea(L('Steps to reproduce', 'Pasos para reproducir', 'Шаги воспроизведения'), L('Optional. Numbered steps help find the cause faster.', 'Opcional. Los pasos numerados ayudan a encontrar la causa más rápido.', 'Необязательно. Нумерованные шаги помогают быстрее найти причину.'), 5, (v) => { this.steps = v; });
+    new Setting(contentEl).setName(L('Include environment details', 'Incluir datos del entorno', 'Приложить сведения об окружении')).setDesc(L('Recommended: plugin, Obsidian and Atlas VTT versions make the problem easier to reproduce. You can disable this — the details will not be included.', 'Recomendado: las versiones del plugin, Obsidian y Atlas VTT facilitan reproducir el problema. Puedes desactivarlo: los datos no se incluirán.', 'Желательно: по версиям плагина, Obsidian и Atlas VTT проще воспроизвести проблему. Можно отключить — тогда сведения не попадут в обращение.')).addToggle((t) => t.setValue(this.includeEnvironment).onChange((v) => { this.includeEnvironment = v; this.updateEnvironmentPreview(); }));
+    const details = contentEl.createEl('details', { cls: 'acc-feedback-environment' });
+    this.environmentSummary = details.createEl('summary');
+    this.environmentPre = details.createEl('pre', { text: this.environment });
+    this.updateEnvironmentPreview();
+    const actions = contentEl.createDiv({ cls: 'acc-feedback-actions' });
+    const copyButton = actions.createEl('button', { text: L('Copy report', 'Copiar informe', 'Скопировать отчёт') });
+    copyButton.addEventListener('click', () => { void this.copyReport(); });
+    const openButton = actions.createEl('button', { text: L('Open on GitHub', 'Abrir en GitHub', 'Открыть на GitHub'), cls: 'mod-cta' });
+    openButton.addEventListener('click', () => this.openIssue());
+  }
+  onClose() { this.contentEl.empty(); }
+  createFeedbackTextarea(name, desc, rows, onInput) {
+    const setting = new Setting(this.contentEl).setName(name).setDesc(desc).setClass('acc-feedback-field');
+    const area = setting.controlEl.createEl('textarea', { cls: 'acc-feedback-input', attr: { rows: String(rows) } });
+    area.addEventListener('input', () => onInput(area.value));
+    return setting;
+  }
+  updateEnvironmentPreview() {
+    if (this.environmentSummary) {
+      this.environmentSummary.setText(`${L('Environment details', 'Datos del entorno', 'Сведения об окружении')} ${this.includeEnvironment ? L('(will be attached)', '(se adjuntarán)', '(будут приложены)') : L('(will not be attached)', '(no se adjuntarán)', '(не будут приложены)')}`);
+    }
+    if (this.environmentPre) this.environmentPre.hidden = !this.includeEnvironment;
+  }
+  applyWording() {
+    const bug = this.type === 'bug';
+    this.descriptionSetting?.setName(bug ? L('What happened?', '¿Qué ocurrió?', 'Что произошло?') : L('What would you like to improve?', '¿Qué te gustaría mejorar?', 'Что хотелось бы улучшить?')).setDesc(bug ? L('What did you do, what did you expect, and what happened instead?', '¿Qué hiciste, qué esperabas y qué ocurrió en realidad?', 'Что вы сделали, чего ожидали и что произошло вместо этого?') : L('Describe the task or inconvenience this improvement would solve.', 'Describe la tarea o molestia que resolvería esta mejora.', 'Опишите задачу или неудобство, которое решит улучшение.'));
+    this.stepsSetting?.setName(bug ? L('Steps to reproduce', 'Pasos para reproducir', 'Шаги воспроизведения') : L('How could it work?', '¿Cómo podría funcionar?', 'Как это могло бы работать?')).setDesc(bug ? L('Optional. Numbered steps help find the cause faster.', 'Opcional. Los pasos numerados ayudan a encontrar la causa más rápido.', 'Необязательно. Нумерованные шаги помогают быстрее найти причину.') : L('Optional. Describe the desired behaviour or interface.', 'Opcional. Describe el comportamiento o la interfaz deseada.', 'Необязательно. Опишите желаемое поведение или интерфейс.'));
+  }
+  validate() {
+    if (!this.title.trim() || !this.description.trim()) {
+      new Notice(L('Add a title and description first.', 'Añade primero un título y una descripción.', 'Сначала добавьте заголовок и описание.'));
+      return null;
+    }
+    return { type: this.type, title: this.title, description: this.description, steps: this.steps, environment: this.includeEnvironment ? this.environment : '' };
+  }
+  async copyReport() {
+    const report = this.validate();
+    if (!report) return;
+    try {
+      await navigator.clipboard.writeText(formatFeedbackForClipboard(report));
+      new Notice(L('Report copied — paste it into a GitHub issue.', 'Informe copiado: pégalo en una incidencia de GitHub.', 'Отчёт скопирован — вставьте его в обращение на GitHub.'));
+    } catch (e) {
+      new Notice(L('Could not copy the report to the clipboard.', 'No se pudo copiar el informe al portapapeles.', 'Не удалось скопировать отчёт в буфер обмена.'));
+    }
+  }
+  openIssue() {
+    const report = this.validate();
+    if (!report) return;
+    window.open(buildFeedbackIssueUrl(report), '_blank');
+    new Notice(L('Opened GitHub: check the text and press “Create issue”.', 'GitHub abierto: revisa el texto y pulsa «Create issue».', 'Открыл GitHub: проверьте текст и нажмите «Create issue».'));
+    this.close();
+  }
+}
+
 // ───────────────────────── settings ─────────────────────────
 class AccSettings extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
@@ -1415,7 +1566,9 @@ class AccSettings extends PluginSettingTab {
     new Setting(c).setName(L('Remove the area template after resolving', 'Borrar la plantilla de área al resolver', 'Удалять шаблон области после разрешения')).addToggle((t) => t.setValue(s.removeTemplate).onChange((v) => { s.removeTemplate = v; save(); }));
     new Setting(c).setName(L("Write results to Atlas' dice log", 'Anotar en el registro de dados de Atlas', 'Записывать результаты в журнал бросков Atlas')).addToggle((t) => t.setValue(s.logToAtlas).onChange((v) => { s.logToAtlas = v; save(); }));
     new Setting(c).setName(L('Seconds to pick a target', 'Segundos para elegir objetivo', 'Секунд на выбор цели')).addText((t) => t.setValue(String(s.targetTimeout)).onChange((v) => { s.targetTimeout = Math.max(10, parseInt(v, 10) || 90); save(); }));
+    new Setting(c).setName(L('Feedback', 'Comentarios', 'Обратная связь')).setHeading();
+    new Setting(c).setName(L('Report an error or suggest an improvement', 'Informar de un error o proponer una mejora', 'Сообщить об ошибке или предложить улучшение')).setDesc(L('Opens a GitHub issue page in HarrowedSpectre/atlas-combat-companion-ru with the text filled in. Bugs get the bug label, improvement requests get enhancement.', 'Abre una página de nueva incidencia en HarrowedSpectre/atlas-combat-companion-ru con el texto relleno. Los errores reciben la etiqueta bug y las solicitudes de mejora enhancement.', 'Откроет страницу создания обращения в GitHub (HarrowedSpectre/atlas-combat-companion-ru) с заполненным текстом. Ошибка получает метку bug, запрос на улучшение — enhancement.')).addButton((b) => b.setButtonText(L('Feedback', 'Comentarios', 'Обратная связь')).setCta().onClick(() => new FeedbackModal(this.app, this.plugin.manifest).open()));
   }
 }
 
-module.exports.__test = { damagePartsFromDesc, damageMultiplier, applyDamageParts, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, setLang: (l) => { LANG = l; } };
+module.exports.__test = { damagePartsFromDesc, damageMultiplier, applyDamageParts, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, buildFeedbackIssueUrl, formatFeedbackForClipboard, getAtlasVersion, feedbackEnvironment, setLang: (l) => { LANG = l; } };

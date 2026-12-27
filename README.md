@@ -6,7 +6,7 @@
 
 ## Интеграция с LSS (Long Story Short → Atlas VTT)
 
-> Версия **0.3.3**. Этот форк расширен интеграцией с мостовым плагином **LSS → Atlas** (`lss-atlas-bridge`, автор **HarrowedSpectre**). Мост слушает события из партии Long Story Short и передаёт их сюда для обработки на карте Atlas.
+> Версия **0.3.4**. Этот форк расширен интеграцией с мостовым плагином **LSS → Atlas** (`lss-atlas-bridge`, автор **HarrowedSpectre**). Мост слушает события из партии Long Story Short и передаёт их сюда для обработки на карте Atlas.
 
 **Возможности интеграции:**
 - **Атаки и урон из LSS**: бросок атаки из листа LSS передаётся в CC, мастер кликает по цели — плагин проверяет КЗ и ждёт урон из LSS (либо применяет готовый результат).
@@ -89,7 +89,7 @@ Tested with Atlas VTT 0.22.x and 0.23.x. Works with English, Spanish and Russian
 
 **Install:** install **BRAT** from Obsidian's community plugins → BRAT → *Add beta plugin* → paste `https://github.com/HarrowedSpectre/atlas-combat-companion-ru` → enable **Atlas Combat Companion** in *Settings → Community plugins*. Manual install: copy `main.js`, `manifest.json` and `styles.css` from the latest release to `<your vault>/.obsidian/plugins/atlas-combat-companion/`.
 
-> **LSS integration (v0.3.3):** this fork extends the **LSS → Atlas** bridge (`lss-atlas-bridge` by **HarrowedSpectre**). Attacks, damage and healing from a Long Story Short sheet are handled on the Atlas map, including critical hits and mass healing for up to 6 targets.
+> **LSS integration (v0.3.4):** this fork extends the **LSS → Atlas** bridge (`lss-atlas-bridge` by **HarrowedSpectre**). Attacks, damage and healing from a Long Story Short sheet are handled on the Atlas map, including critical hits and mass healing for up to 6 targets.
 
 ## License
 
