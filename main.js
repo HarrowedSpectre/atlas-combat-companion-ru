@@ -423,7 +423,15 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const overlay = this.buildOverlay(view);
     const unsub = view.store.subscribe((st, prev) => {
       try {
-        if (st.diceLog !== prev.diceLog) {
+        // Atlas restores a scene's saved diceLog when a scene is opened or switched.
+        // Treat everything already in it while the map loads as baseline, not new rolls.
+        const sceneSwitched = st.mapPath !== prev.mapPath;
+        const mapLoading = st.isMapLoading === true;
+        const loadStateChanged = st.isMapLoading !== prev.isMapLoading || st.mapLoaded !== prev.mapLoaded;
+        if (sceneSwitched || mapLoading || loadStateChanged) {
+          seen.clear();
+          for (const d of st.diceLog ?? []) seen.add(d.id);
+        } else if (st.diceLog !== prev.diceLog) {
           for (const d of [...(st.diceLog ?? [])].reverse()) {
             if (seen.has(d.id)) continue;
             seen.add(d.id);
