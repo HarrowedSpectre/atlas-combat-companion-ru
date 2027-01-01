@@ -19,6 +19,7 @@ const DEFAULTS = {
   autoAttack: true,
   autoHeal: true,
   critRule: 'double',      // double = roll twice the dice (PHB) · max = normal dice + extra dice at max
+  versatileDamage: 'first', // first = formula before '/' (1d8/1d10 → 1d8) · second = after it
   removeTemplate: true,
   logToAtlas: true,
   atlasDice: true,         // roll damage with Atlas' animated dice
@@ -57,6 +58,20 @@ const fixMinus = (s) => String(s ?? '').replace(/[−–]/g, '-');
 const rnd = (n) => 1 + Math.floor(Math.random() * n);
 const sgn = (n) => (n >= 0 ? '+' + n : String(n));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ───────────────────────── Atlas public API ─────────────────────────
+const ATLAS_NEEDS_API = { major: 0, minor: 4 };
+const ATLAS_RELEASE_NOTES = [
+  { version: "0.3.6", date: "2027-01-01", markdown: "Версия 0.3.6.\n\n- Поддержка @-ссылок статблоков (включая `1d@dex`, `@str.mod`, `@level`): подстановка значений из frontmatter в формулы урона, лечения и AoE.\n- Разбор кубиков из текста статблока через публичный Atlas API `api.dice.rolls` (с regex-фолбэком).\n- Регистрация в окне обновлений Atlas (Update Hub) через `api.companions.signIn`.\n- Обработка событий жизненного цикла Atlas: `atlas-vtt:api-ready` / `atlas-vtt:api-unload`." },
+  { version: "0.3.5", date: "2026-12-27", markdown: "Версия 0.3.5.\n\n- Исправлено: после открытия или смены сцены Atlas плагин больше не принимает восстановленный из сцены журнал бросков (`diceLog`) за новые броски и не показывает сразу карточку ожидающей атаки.\n- Записи `diceLog`, загруженные вместе со сценой, теперь считаются исходным состоянием; обрабатываются только броски, сделанные после загрузки сцены." },
+  { version: "0.3.4", date: "2026-12-27", markdown: "Версия 0.3.4.\n\n- Добавлена форма обратной связи в настройках: ошибка открывает GitHub Issue с меткой `bug`, запрос на улучшение — с меткой `enhancement`.\n- Сведения об окружении в обращении можно отключать; в них добавлена проверка версии Atlas VTT." },
+  { version: "0.3.3", date: "2026-12-25", markdown: "Обновление 0.3.3 для интеграции с LSS → Atlas Bridge: применение типов урона по частям с сопротивлениями/уязвимостями/иммунитетами, временные HP из заклинаний, учёт оплаты заклинаний (ячейки, заряды, ритуалы), совместимость с мостом 0.5.0." },
+  { version: "0.3.2", date: "2026-12-23", markdown: "## Atlas Combat Companion (RU) v0.3.2\n\n- Проверка КЗ для пакета «атака + урон» из LSS: при промахе урон не применяется, при неизвестной КЗ выдаётся предупреждение.\n- Поддержка нескольких попаданий из LSS (`hitDamages`, например «Волшебная стрела»): урон применяется последовательно по кликам.\n- Учёт признака `crit` от моста (включая ручной порог критического попадания персонажа).\n- Обновлена русская локализация настройки обработки нативных бросков статблоков." },
+  { version: "0.3.1", date: "2026-12-17", markdown: "v0.3.1: rename native statblock setting — drop the 'in both/LSS mode' wording (RU name and description)" },
+  { version: "0.3.0", date: "2026-12-16", markdown: "v0.3.0: bridge sync — critical hits and mass healing (up to 6 targets)" },
+  { version: "0.2.0", date: "2026-12-16", markdown: "## Изменения в 0.2.0 (интеграция с LSS → Atlas)\n\n### AoE-заклинания из LSS (Огненный шар / Конус холода)\n— `receiveFromBridge` принимает AoE-событие моста (сторож пропускает `evt.aoe` даже в режиме «Только Atlas»).\n— Через `startAoE` мастер рисует область/направление на карте.\n— `resolveAoE`:\n  - **Оба / LSS**: урон берётся из результата LSS (`bridgeDmg`); игроки ждут спасбросок вручную в LSS (`pendingAoESaves` + карточка «ожидание…»), NPC бросают спас автоматически из своего статблока.\n  - **Atlas**: `bridgeSave: false` — CC сам бросает спас и урон нативно.\n\n### Спасброски и урон\n— Новый метод `applyAoESave()` — применяет урон игроку после ручного спасброска из LSS (половинный/полный, с учётом сопротивлений/уязвимостей/иммунитетов).\n— Ручной спас из LSS привязывается к цели по имени токена." },
+  { version: "0.1.0", date: "2026-12-15", markdown: "Форк **Hibrid00/atlas-combat-companion** с полной русской локализацией.\n\n## Что добавлено\n- Русский интерфейс (интерфейс следует за языком Obsidian: English / Español / Русский)\n- Русские статблоки: распознаются атаки, урон, лечение, спасброски (СЛ/КС), типы урона\n- Настройки, карточки результатов, кнопки на карте — переведены" },
+];
 
 // ───────────────────────── feedback form ─────────────────────────
 function getAtlasVersion(app) {
@@ -131,6 +146,8 @@ function abilityIndex(word) {
 
 /** "2d6 + 1d4 - 1" → {dice:[{n,s,sign}], mod} */
 function parseFormula(str) {
+  // Unresolved `@` reference (as in `1d@dex`): its digits are not a modifier. `*` and `/` are not dice sums.
+  if (str == null || /[@*/]/.test(String(str))) return null;
   const f = fixMinus(str).replace(/\s+/g, '');
   const dice = []; let mod = 0; let ok = false;
   const re = /([+-]?)(\d*)d(\d+)|([+-]?)(\d+)/gi; let m;
@@ -205,18 +222,42 @@ function damageTypeIn(text) {
 }
 const DMG_START = /\bhit\s*:|impacto|da[ñn]o|урон|Урон|попадание|Попадание|наносит|Наносит|damage/i;
 const DMG_SPLIT = /\bm[aá]s\b|\bplus\b|(?:^|[^а-я])и(?:$|[^а-я])|а\s+так\s+же|(?:^|[^а-я])плюс(?:$|[^а-я])/i;
-/** Damage parts of an action: [{f, type}] (e.g. "Hit: 7 (1d8 + 3) slashing damage plus 3 (1d6) fire damage"). */
-function damagePartsFromDesc(desc) {
-  const d = fixMinus(desc);
+const FORMULA_RE = /\d+d\d+(?:\s*[+-]\s*\d+d\d+)*(?:\s*[+-]\s*\d+(?!d))?/i;
+const FORMULA_SRC = String.raw`\d+d\d+(?:\s*[+-]\s*\d+d\d+)*(?:\s*[+-]\s*\d+(?!d))?`;
+/**
+ * Damage parts of an action: [{f, fAlt?, type}] (e.g. "Hit: 7 (1d8 + 3) slashing damage plus 3 (1d6) fire damage").
+ * `fm` resolves `@` references (like Atlas' own card does). `formulasOf(text)` may supply the formulas from Atlas'
+ * text parser; without it (or when it finds none) the local regex reads them. A `1d8/1d10` pair becomes f + fAlt.
+ */
+function damagePartsFromDesc(desc, fm = null, formulasOf = null) {
+  const d = fixMinus(resolveRefs(desc, fm));
   const i = d.search(DMG_START);
   if (i < 0) return [];
   const part = d.slice(i).split(/\.\s/)[0];
   const out = [];
   for (const p of part.split(DMG_SPLIT)) {
-    const m = p.match(/\d+d\d+(?:\s*[+-]\s*\d+d\d+)*(?:\s*[+-]\s*\d+(?!d))?/i);
-    if (!m) continue;
-    const after = p.slice(p.indexOf(m[0]) + m[0].length).split(/[,;]/)[0].replace(/^\s*\)/, '');
-    out.push({ f: parseFormula(m[0]), type: damageTypeIn(after) ?? damageTypeIn(p) });
+    let list = null;
+    if (typeof formulasOf === 'function') {
+      try { list = formulasOf(p); } catch (e) { list = null; }
+    }
+    if (!list || !list.length) {
+      const pair = p.match(new RegExp(`(${FORMULA_SRC})\\s*\\/\\s*(${FORMULA_SRC})`, 'i'));
+      if (pair) list = [{ formula: pair[1], text: pair[1] }, { formula: pair[2], text: pair[2] }];
+      else { const m = p.match(FORMULA_RE); list = m ? [{ formula: m[0], text: m[0] }] : []; }
+    }
+    const usable = list
+      .map((x) => ({ formula: String(x?.formula ?? ''), text: String(x?.text ?? '') }))
+      .filter((x) => x.formula && !/@/.test(x.formula) && /\d*d\d+/i.test(x.formula));
+    if (!usable.length) continue;
+    let f = parseFormula(usable[0].formula);
+    if (!f) continue;
+    const fAlt = usable[1] ? parseFormula(usable[1].formula) : null;
+    // "1d8/1d10 + 3": the modifier written after the pair belongs to both grips.
+    if (fAlt && f.mod === 0 && fAlt.mod !== 0 && !/[+-]\s*\d+\s*$/.test(usable[0].formula)) f = { dice: f.dice, mod: fAlt.mod };
+    const span = usable[0].text || usable[0].formula;
+    const at = p.indexOf(span);
+    const after = (at >= 0 ? p.slice(at + span.length) : p).split(/[,;]/)[0].replace(/^\s*\)/, '');
+    out.push({ f, ...(fAlt ? { fAlt } : {}), type: damageTypeIn(after) ?? damageTypeIn(p) });
   }
   return out;
 }
@@ -257,14 +298,16 @@ function applyDamageParts(fm, parts) {
   return { total, detail: bits.join(' + ') + (bits.length > 1 ? ` = <b>${total}</b>` : '') };
 }
 
-const HEAL_VERB = /(recupera|cura|sana|restablece|recobra|regenera|regains?|heals?|restores?|лечение?|исцеление?|восстанавл\w+|лечит\w*|исцеля\w+|восполня\w+|регенериру\w+|обновля\w+|возвраща\w+)/i;
-const HP_WORD = /(\bPG\b|puntos de golpe|\bHP\b|hit points|(?:^|[^а-яa-z])оз(?:$|[^а-яa-z])|очк\w*\s+здоров\w*|хит\w*|здоровъ\w*)/i;
-function healFromText(text) {
-  const t = fixMinus(text);
+const HEAL_VERB = /(recupera|cura|sana|restablece|recobra|regenera|regains?|heals?|restores?|лечение?|исцеление?|восстанавл[а-яёА-ЯЁ]+|лечит[а-яёА-ЯЁ]*|исцеля[а-яёА-ЯЁ]*|восполня[а-яёА-ЯЁ]*|регенериру[а-яёА-ЯЁ]*|обновля[а-яёА-ЯЁ]*|возвраща[а-яёА-ЯЁ]*)/i;
+const HP_WORD = /(\bPG\b|puntos de golpe|\bHP\b|hit points|(?:^|[^а-яa-z])оз(?:$|[^а-яa-z])|очк[а-яёА-ЯЁ]*\s+здоров[а-яёА-ЯЁ]*|хит[а-яёА-ЯЁ]*|здоров[а-яёА-ЯЁ]*)/i;
+function healFromText(text, fm = null) {
+  const t = fixMinus(resolveRefs(text, fm));
   for (const s of t.split(/(?<=[.;])\s+|\s\/\s/)) {
     if (!HEAL_VERB.test(s) || !HP_WORD.test(s)) continue;
     const m = s.match(/\d+d\d+(?:\s*[+-]\s*\d+(?!d))?/i);
-    if (m) return parseFormula(m[0]);
+    if (!m) continue;
+    const f = parseFormula(m[0]);
+    if (f) return f;
   }
   return null;
 }
@@ -297,33 +340,177 @@ function findAbility(fm, name) {
   }
   return null;
 }
-function acOf(fm) {
-  const v = parseInt(String(fm?.ac ?? fm?.armor_class ?? ''), 10);
-  return Number.isFinite(v) ? v : null;
+// ───────────────────────── @ references and statblock numbers ─────────────────────────
+function abilityIndexOf(key) {
+  const k = norm(key);
+  if (!k) return -1;
+  return ABIL.findIndex((a) => norm(a.en) === k || norm(a.es) === k || norm(a.ru) === k || a.ab.includes(k));
 }
-function saveBonus(fm, idx) {
+/** Arithmetic only: numbers, + - * / and parentheses; null for anything else (dice, unresolved references). */
+function evalArithmetic(value) {
+  const s = fixMinus(value).replace(/\s+/g, '');
+  if (!s || !/^[0-9+\-*/().]+$/.test(s)) return null;
+  let i = 0;
+  const fail = () => { throw new Error('bad arithmetic'); };
+  const number = () => {
+    const m = /^\d+(?:\.\d+)?/.exec(s.slice(i));
+    if (!m) fail();
+    i += m[0].length;
+    return Number(m[0]);
+  };
+  const factor = () => {
+    if (s[i] === '+') { i++; return factor(); }
+    if (s[i] === '-') { i++; return -factor(); }
+    if (s[i] === '(') { i++; const v = expr(); if (s[i] !== ')') fail(); i++; return v; }
+    return number();
+  };
+  const term = () => {
+    let v = factor();
+    while (s[i] === '*' || s[i] === '/') { const op = s[i++]; const r = factor(); v = op === '*' ? v * r : v / r; }
+    return v;
+  };
+  function expr() {
+    let v = term();
+    while (s[i] === '+' || s[i] === '-') { const op = s[i++]; const r = term(); v = op === '+' ? v + r : v - r; }
+    return v;
+  }
+  try { const v = expr(); return i === s.length && Number.isFinite(v) ? v : null; } catch (e) { return null; }
+}
+function resolveNumber(value, fm, depth = 0) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || depth > 4 || !value.trim()) return null;
+  const n = evalArithmetic(resolveRefs(value, fm, depth));
+  return Number.isFinite(n) ? n : null;
+}
+function statScore(fm, idx, depth = 0) {
+  if (!fm || idx < 0 || idx >= ABIL.length) return null;
+  const read = (v) => resolveNumber(v, fm, depth + 1);
+  const stats = fm.stats;
+  if (Array.isArray(stats) && stats[idx] !== undefined) {
+    const n = read(stats[idx]);
+    if (Number.isFinite(n)) return n;
+  }
+  if (stats && typeof stats === 'object') {
+    for (const [k, v] of Object.entries(stats)) if (abilityIndexOf(k) === idx) { const n = read(v); if (Number.isFinite(n)) return n; }
+  }
+  for (const [k, v] of Object.entries(fm)) {
+    if (['stats', 'saves', 'save', 'modifiers'].includes(k) || typeof v === 'object') continue;
+    if (abilityIndexOf(k) === idx) { const n = read(v); if (Number.isFinite(n)) return n; }
+  }
+  return null;
+}
+function abilityModifier(fm, idx, depth = 0) {
+  if (!fm || idx < 0) return null;
+  if (fm.modifiers && typeof fm.modifiers === 'object') {
+    for (const [k, v] of Object.entries(fm.modifiers)) if (abilityIndexOf(k) === idx) { const n = resolveNumber(v, fm, depth + 1); if (Number.isFinite(n)) return Math.trunc(n); }
+  }
+  const score = statScore(fm, idx, depth + 1);
+  return Number.isFinite(score) ? Math.floor((score - 10) / 2) : null;
+}
+function proficiencyBonus(fm, depth = 0) {
+  if (!fm) return null;
+  for (const key of ['proficiency_bonus', 'proficiency', 'prof', 'pb', 'prof_bonus']) {
+    if (fm[key] !== undefined) { const n = resolveNumber(fm[key], fm, depth + 1); if (Number.isFinite(n)) return Math.trunc(n); }
+  }
+  const level = resolveNumber(fm.level, fm, depth + 1);
+  if (Number.isFinite(level)) return 2 + Math.floor((level - 1) / 4);
+  const m = String(fm.challenge ?? fm.cr ?? '').match(/(?:БМ|prof(?:iciency)?(?:\s+bonus)?)\s*\+?\s*(-?\d+)/i);
+  if (m) { const n = parseInt(m[1], 10); if (Number.isFinite(n)) return n; }
+  return null;
+}
+function refValue(path, fm, depth = 0) {
+  if (!fm || !path || depth > 4) return null;
+  const parts = String(path).split('.').filter(Boolean);
+  if (!parts.length) return null;
+  const head = parts[0];
+  const rest = parts.slice(1).map((x) => norm(x));
+  const ab = abilityIndexOf(head);
+  if (ab >= 0) {
+    const suffix = rest[0] ?? '';
+    if (!suffix || suffix === 'score' || suffix === 'value') return statScore(fm, ab, depth + 1);
+    if (suffix === 'mod' || suffix === 'modifier' || suffix === 'modificator' || suffix === 'bonus') return abilityModifier(fm, ab, depth + 1);
+    if (suffix === 'save' || suffix === 'saving' || suffix === 'saving_throw' || suffix === 'savingthrow') return saveBonus(fm, ab, depth + 1);
+    return null;
+  }
+  const low = norm(head);
+  if (low === 'stats' || low === 'stat') {
+    const key = rest[0];
+    if (key === undefined) return null;
+    const idx = /^\d+$/.test(key) ? parseInt(key, 10) : abilityIndexOf(key);
+    return idx >= 0 ? statScore(fm, idx, depth + 1) : null;
+  }
+  if (low === 'saves' || low === 'save') {
+    const idx = rest[0] ? abilityIndexOf(rest[0]) : -1;
+    return idx >= 0 ? saveBonus(fm, idx, depth + 1) : null;
+  }
+  if (low === 'modifiers' || low === 'modifier') {
+    const idx = rest[0] ? abilityIndexOf(rest[0]) : -1;
+    return idx >= 0 ? abilityModifier(fm, idx, depth + 1) : null;
+  }
+  if (low === 'prof' || low === 'proficiency' || low === 'pb' || low === 'profbonus' || low === 'proficiencybonus') return proficiencyBonus(fm, depth + 1);
+  if (parts.length > 1) return null;
+  let raw = fm[head];
+  if (raw === undefined) raw = fm[head.replace(/-/g, '_')];
+  if (raw === undefined) {
+    const k = Object.keys(fm).find((x) => norm(x) === low);
+    if (k !== undefined) raw = fm[k];
+  }
+  if (raw === undefined || raw === null || typeof raw === 'object') return null;
+  const n = resolveNumber(raw, fm, depth + 1);
+  return Number.isFinite(n) ? n : null;
+}
+/** Replaces `@` references (`1d@dex`, `10 + @dex.mod`) with their numbers; unknown ones stay as written. */
+function resolveRefs(text, fm, depth = 0) {
+  const s = String(text ?? '');
+  if (!fm || depth > 4 || s.indexOf('@') < 0) return s;
+  let out = '', i = 0;
+  const re = /@([\p{L}_][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*)/gu;
+  let m;
+  while ((m = re.exec(s))) {
+    const at = m.index;
+    const before = at > 0 ? s[at - 1] : '';
+    const isRef = at === 0 || !/[\p{L}\p{N}]/u.test(before) || /[dD]/.test(before);
+    if (!isRef) continue;
+    const value = refValue(m[1], fm, depth + 1);
+    if (!Number.isFinite(value)) continue;
+    out += s.slice(i, at);
+    if (value < 0) {
+      const sign = /([+-])([ \t]*)$/.exec(out);
+      if (sign) out = out.slice(0, sign.index) + (sign[1] === '+' ? '-' : '+') + sign[2] + String(Math.abs(value));
+      else out += `(${value})`;
+    } else out += String(value);
+    i = at + m[0].length;
+  }
+  return out + s.slice(i);
+}
+function acOf(fm) {
+  const v = resolveNumber(fm?.ac ?? fm?.armor_class, fm);
+  return Number.isFinite(v) ? Math.floor(v) : null;
+}
+function saveBonus(fm, idx, depth = 0) {
   if (!fm || idx < 0) return 0;
   const a = ABIL[idx];
-  const look = (obj) => {
-    for (const [k, v] of Object.entries(obj)) {
-      const kk = norm(k);
-      if (kk === a.en || kk === norm(a.es) || kk === norm(a.ru) || a.ab.includes(kk)) { const n = parseInt(fixMinus(v), 10); if (Number.isFinite(n)) return n; }
-    }
-    return null;
-  };
+  const read = (v) => { const n = resolveNumber(v, fm, depth + 1); return Number.isFinite(n) ? n : null; };
   let r = null;
-  if (Array.isArray(fm.saves)) for (const o of fm.saves) { if (o && typeof o === 'object') { const x = look(o); if (x !== null) r = x; } }
-  else if (fm.saves && typeof fm.saves === 'object') r = look(fm.saves);
-  if (r === null) {
-    const st = Array.isArray(fm.stats) ? Number(fm.stats[idx]) : NaN;
-    r = Number.isFinite(st) ? Math.floor((st - 10) / 2) : 0;
+  if (Array.isArray(fm.saves)) for (const o of fm.saves) { if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) if (abilityIndexOf(k) === idx) { const n = read(v); if (n !== null) r = n; } }
+  else if (fm.saves && typeof fm.saves === 'object') for (const [k, v] of Object.entries(fm.saves)) if (abilityIndexOf(k) === idx) { const n = read(v); if (n !== null) r = n; }
+  if (r === null && typeof fm.save === 'string') {
+    const keys = [norm(a.en), norm(a.es), norm(a.ru), ...a.ab];
+    for (const seg of fm.save.split(/[;,]/)) {
+      const words = norm(seg).split(' ').filter(Boolean);
+      if (!words.some((w) => keys.some((k) => k && (w === k || w.startsWith(k))))) continue;
+      const m = fixMinus(seg).match(/-?\d+/);
+      if (m) { const n = parseInt(m[0], 10); if (Number.isFinite(n)) { r = n; break; } }
+    }
   }
-  return r;
+  if (r === null && fm.modifiers && typeof fm.modifiers === 'object') for (const [k, v] of Object.entries(fm.modifiers)) if (abilityIndexOf(k) === idx) { const n = read(v); if (n !== null) r = n; }
+  if (r === null) r = abilityModifier(fm, idx, depth + 1);
+  return Number.isFinite(r) ? r : 0;
 }
 
 /** Reads an area of effect from an action's description (Spanish, English or Russian). */
-function aoeFromAbility(a) {
-  const desc = fixMinus(a?.desc ?? '');
+function aoeFromAbility(a, fm = null) {
+  const desc = fixMinus(resolveRefs(a?.desc ?? '', fm));
   if (!/salvaci|saving throw|\bsave\b|спасброс|спасброска|спасброску|Слспасброс|спасброском/i.test(desc)) return null;
   let shape = null, size = null, m;
   if ((m = desc.match(/(\d+)\s*pies de radio/i)) || (m = desc.match(/(\d+)[- ]f(?:oo|ee)t[- ]radius/i)) || (m = desc.match(/(\d+)\s*фут(?:ов|а|ах)?\s+(?:в\s+радиусе|радиусом|в\s+диаметре)/i)) || (m = desc.match(/(?:в\s+радиусе|радиусом)\s+(\d+)\s*фут/i))) { shape = 'circle'; size = +m[1]; }
@@ -333,13 +520,14 @@ function aoeFromAbility(a) {
   else if ((m = desc.match(/a (\d+)\s*pies (?:de ti|de él|de ella|alrededor)/i)) || (m = desc.match(/within (\d+) f(?:oo|ee)t of (?:you|it|him|her)/i)) || (m = desc.match(/(?:в\s+пределах|вокруг)\s+(\d+)\s*фут/i))) { shape = 'circle'; size = +m[1]; }
   if (!shape) return null;
   let save = -1, dc = null, sv;
-  if ((sv = desc.match(/salvaci[oó]n de (\w+)[^.]*?CD (\d+)/i))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
-  else if ((sv = desc.match(/CD (\d+)[^.]*?salvaci[oó]n de (\w+)/i))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
-  else if ((sv = desc.match(/DC (\d+) (\w+) saving throw/i))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
-  else if ((sv = desc.match(/(\w+) Saving Throw:\s*DC (\d+)/i))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
-  else if ((sv = desc.match(/спасбросок\s+(\w+)[^.]*?(?:СЛ|КС|сложность)\s+(\d+)/i))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
-  else if ((sv = desc.match(/(?:СЛ|КС|сложность)\s+(\d+)[^.]*спасбросок\s+(\w+)/i))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
-  else if ((sv = desc.match(/(?:СЛ|КС)\s+(\d+)\s+(\w+)/i))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
+  const ABIL_WORD = '([A-Za-zÀ-ÿА-Яа-яЁё]+)';
+  if ((sv = desc.match(new RegExp(`salvaci[oó]n de ${ABIL_WORD}[^.]*?CD (\\d+)`, 'i')))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
+  else if ((sv = desc.match(new RegExp(`CD (\\d+)[^.]*?salvaci[oó]n de ${ABIL_WORD}`, 'i')))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
+  else if ((sv = desc.match(new RegExp(`DC (\\d+) ${ABIL_WORD} saving throw`, 'i')))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
+  else if ((sv = desc.match(new RegExp(`${ABIL_WORD} Saving Throw:\\s*DC (\\d+)`, 'i')))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
+  else if ((sv = desc.match(new RegExp(`спасбросок\\s+${ABIL_WORD}[^.]*?(?:СЛ|КС|сложность)\\s+(\\d+)`, 'i')))) { save = abilityIndex(sv[1]); dc = +sv[2]; }
+  else if ((sv = desc.match(new RegExp(`(?:СЛ|КС|сложность)\\s+(\\d+)[^.]*спасбросок\\s+${ABIL_WORD}`, 'i')))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
+  else if ((sv = desc.match(new RegExp(`(?:СЛ|КС)\\s+(\\d+)\\s+${ABIL_WORD}`, 'i')))) { dc = +sv[1]; save = abilityIndex(sv[2]); }
   const dm = desc.match(/\d+d\d+(?:\s*[+-]\s*\d+(?!d))?/);
   const eff = desc.match(/(Incapacitad\w|Derribad\w|Asustad\w|Hechizad\w|Envenenad\w|Cegad\w|Aturdid\w|Inconsciente|Paralizad\w|Apresad\w|Incapacitated|Prone|Frightened|Charmed|Poisoned|Blinded|Stunned|Unconscious|Paralyzed|Restrained|Недееспособн|Сбит с ног|Повержен|Испуган|Очарован|Отравлен|Ослеплен|Ошеломлен|Без сознания|Парализован|Скован|Опутан)/);
   return { name: a.name, shape, size, save, dc, damage: dm ? dm[0] : '', type: dm ? (damageTypeIn(desc.slice(desc.indexOf(dm[0]))) ?? '') : '', half: /mitad|half as much|половину|половина/i.test(desc), effect: eff ? eff[1] : '' };
@@ -357,6 +545,13 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     this.cards = [];
     this.lssMode = 'both';        // режим интеграции с мостом LSS: 'both'|'lss'|'atlas'
     this._bridgeTarget = null;        // цель, выбранная для атаки из моста (ждём урон LSS)
+    this.apiMenuRemovers = [];        // строки меню токена, добавленные через API Atlas
+    this.atlasApi = this.atlasApiNow();
+    this.overlay = null;              // панель над активным Atlas view (host API или fallback)
+    this.hostView = null;
+    this.hostGone = null;
+    this.hostPending = false;
+    this.sheetIndex = null;
 
     this.addSettingTab(new AccSettings(this.app, this));
     this.addCommand({ id: 'area-of-effect', name: L('Area of effect (spell with a save)…', 'Área de efecto (conjuro con salvación)…', 'Область эффекта (заклинание со спасброском)…'), callback: () => this.openAoE() });
@@ -366,6 +561,9 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     this.app.workspace.onLayoutReady(() => this.scanViews());
     this.registerEvent(this.app.workspace.on('layout-change', () => this.scanViews()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.scanViews()));
+    this.registerEvent(this.app.workspace.on('atlas-vtt:api-ready', (api) => { this.bindAtlasApi(api ?? this.atlasApiNow()); this.scanViews(); }));
+    this.registerEvent(this.app.workspace.on('atlas-vtt:api-unload', () => { this.unbindAtlasMenu(); this.atlasApi = null; this.releaseHostOverlay(); this.scanViews(); }));
+    this.bindAtlasApi(this.atlasApi);
     this.registerInterval(window.setInterval(() => this.scanViews(), 3000));
     const loop = () => { if (this.unloaded) return; try { this.drawTempBars(); } catch (e) {} this.barRaf = requestAnimationFrame(loop); };
     this.barRaf = requestAnimationFrame(loop);
@@ -379,7 +577,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       this.scheduleSheet();
     });
     this.app.workspace.onLayoutReady(() => { this.sbObserver.observe(document.body, { childList: true, subtree: true }); this.scheduleSheet(); });
-    this.registerEvent(this.app.metadataCache.on('changed', () => this.scheduleSheet()));
+    this.registerEvent(this.app.metadataCache.on('changed', () => { this.sheetIndex = null; this.scheduleSheet(); }));
   }
 
   onunload() {
@@ -388,6 +586,8 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     document.querySelectorAll('.acc-sb').forEach((n) => n.remove());
     this.cancelPending(null);
     this.unloaded = true; if (this.barRaf) cancelAnimationFrame(this.barRaf);
+    this.unbindAtlasMenu();
+    this.releaseHostOverlay();
     for (const [, rec] of this.views) { try { rec.unsub(); } catch (e) {} rec.overlay?.remove(); rec.bars?.remove(); }
     this.views.clear();
   }
@@ -412,15 +612,139 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const vs = this.atlasViews();
     return vs.find((v) => v.leaf === this.app.workspace.getMostRecentLeaf?.()) ?? vs[0] ?? null;
   }
+  // ───── Atlas plugin API (0.25+) ─────
+  atlasApiNow() {
+    try { return this.app?.plugins?.plugins?.['atlas-vtt']?.api ?? null; } catch (e) { return null; }
+  }
+  useHostOverlay() {
+    const api = this.atlasApi ?? this.atlasApiNow();
+    return typeof api?.views?.overlayHost === 'function';
+  }
+  activeAtlasLeafView() {
+    const a = this.app.workspace.getActiveViewOfType(ItemView);
+    return a && this.views.has(a) ? a : null;
+  }
+  bindAtlasApi(api) {
+    this.unbindAtlasMenu();
+    this.atlasApi = api && typeof api === 'object' ? api : null;
+    const comp = this.atlasApi?.companions;
+    if (comp && typeof comp.signIn === 'function') {
+      try {
+        const rm = comp.signIn({
+          id: this.manifest?.id ?? 'atlas-combat-companion',
+          repository: FEEDBACK_REPOSITORY,
+          needsApi: ATLAS_NEEDS_API,
+          notes: ATLAS_RELEASE_NOTES,
+        });
+        if (typeof rm === 'function') this.apiMenuRemovers.push(rm);
+      } catch (e) { console.warn('[Atlas Combat Companion] companions.signIn', e); }
+    }
+    const add = this.atlasApi?.tokens?.addMenuItem;
+    if (typeof add !== 'function') return;
+    const items = [
+      { title: L('± HP…', '± PG…', '± ОЗ…'), icon: 'heart-pulse', onClick: (token, tokens) => this.menuAdjust(tokens && tokens.length ? tokens : token ? [token] : []) },
+      { title: L('Area of effect…', 'Área de efecto…', 'Область эффекта…'), icon: 'flame', onClick: (token, tokens) => this.menuAoE(tokens && tokens.length ? tokens : token ? [token] : []) },
+    ];
+    for (const item of items) {
+      try { const rm = add(item); if (typeof rm === 'function') this.apiMenuRemovers.push(rm); } catch (e) { console.warn('[Atlas Combat Companion] token menu', e); }
+    }
+  }
+  unbindAtlasMenu() {
+    for (const rm of this.apiMenuRemovers ?? []) { try { rm(); } catch (e) {} }
+    this.apiMenuRemovers = [];
+  }
+  /** Formulas of `text` as Atlas' own statblock text parser reads them (API 0.5+), or null. */
+  apiFormulas(text) {
+    const api = this.atlasApi ?? this.atlasApiNow();
+    const rolls = api?.dice?.rolls;
+    if (typeof rolls !== 'function') return null;
+    try {
+      const pieces = rolls(String(text ?? ''));
+      const out = [];
+      for (const piece of pieces ?? []) {
+        const formula = piece && typeof piece.formula === 'string' ? piece.formula : '';
+        if (formula) out.push({ formula, text: String(piece.text ?? '') });
+      }
+      return out.length ? out : null;
+    } catch (e) { return null; }
+  }
+  menuNotice() { new Notice(L('Atlas Combat Companion: open an Atlas scene.', 'Atlas Combat Companion: abre una escena de Atlas.', 'Atlas Combat Companion: откройте сцену Atlas.')); }
+  menuAdjust(tokens) {
+    const view = this.activeAtlasView();
+    if (!view) { this.menuNotice(); return; }
+    const st = view.store.getState();
+    const ids = (tokens ?? []).map((t) => t?.id).filter((id) => id && st.objects?.tokens?.[id]);
+    if (ids.length) { try { st.setSelection(ids); } catch (e) {} }
+    this.openAdjust(view, ids.length ? ids : null);
+  }
+  menuAoE(tokens) {
+    const view = this.activeAtlasView();
+    if (!view) { this.menuNotice(); return; }
+    const st = view.store.getState();
+    const ids = (tokens ?? []).map((t) => t?.id).filter((id) => id && st.objects?.tokens?.[id]);
+    if (ids.length) { try { st.setSelection([ids[0]]); } catch (e) {} }
+    this.openAoE(view);
+  }
+  releaseHostOverlay() {
+    try { this.hostGone?.(); } catch (e) {}
+    this.hostGone = null;
+    try { this.overlay?.remove(); } catch (e) {}
+    this.overlay = null;
+    this.hostView = null;
+  }
+  /** Puts the panel into `views.overlayHost` of the active Atlas tab (keeps it there on tab switches). */
+  ensureHostOverlay() {
+    if (!this.useHostOverlay()) return;
+    const view = this.activeAtlasLeafView();
+    if (!view) return;
+    if (this.hostView === view && this.overlay?.isConnected) return;
+    if (this.hostPending) return;
+    const api = this.atlasApi ?? this.atlasApiNow();
+    if (typeof api?.views?.overlayHost !== 'function') return;
+    this.hostPending = true;
+    Promise.resolve()
+      .then(() => api.views.overlayHost())
+      .then((host) => {
+        if (!host?.el) return;
+        if (this.activeAtlasLeafView() !== view || !this.views.has(view)) { setTimeout(() => this.scanViews(), 0); return; }
+        const overlay = this.overlay && this.overlay.isConnected ? this.overlay : this.buildOverlay(null);
+        for (const [, rec] of this.views) if (rec.overlay) { rec.overlay.remove(); rec.overlay = null; }
+        try { this.hostGone?.(); } catch (e) {}
+        this.overlay = overlay;
+        this.hostView = view;
+        host.el.appendChild(overlay);
+        this.hostGone = typeof host.onGone === 'function' ? host.onGone(() => {
+          if (this.overlay === overlay) { this.overlay = null; this.hostView = null; this.hostGone = null; }
+        }) : null;
+        this.renderOverlays();
+      })
+      .catch((e) => { console.warn('[Atlas Combat Companion] overlayHost', e); })
+      .finally(() => { this.hostPending = false; });
+  }
   scanViews() {
     const live = new Set(this.atlasViews());
-    for (const [v, rec] of this.views) if (!live.has(v)) { try { rec.unsub(); } catch (e) {} rec.overlay?.remove(); rec.bars?.remove(); this.views.delete(v); }
+    for (const [v, rec] of this.views) if (!live.has(v)) {
+      try { rec.unsub(); } catch (e) {}
+      rec.overlay?.remove(); rec.bars?.remove();
+      if (this.hostView === v) this.releaseHostOverlay();
+      this.views.delete(v);
+    }
     for (const v of live) if (!this.views.has(v)) this.attach(v);
-    for (const [v, rec] of this.views) if (rec.overlay && !rec.overlay.isConnected) { v.containerEl.appendChild(rec.overlay); }
+    if (this.useHostOverlay()) {
+      for (const [v, rec] of this.views) if (rec.overlay) { rec.overlay.remove(); rec.overlay = null; }
+      this.ensureHostOverlay();
+    } else {
+      if (this.hostView || this.overlay) this.releaseHostOverlay();
+      for (const [v, rec] of this.views) {
+        if (!rec.overlay) rec.overlay = this.buildOverlay(v);
+        else if (!rec.overlay.isConnected) v.containerEl.appendChild(rec.overlay);
+      }
+      this.renderOverlays();
+    }
+    for (const [v, rec] of this.views) if (rec.overlay && !rec.overlay.isConnected) v.containerEl.appendChild(rec.overlay);
   }
   attach(view) {
     const seen = new Set((view.store.getState().diceLog ?? []).map((d) => d.id));
-    const overlay = this.buildOverlay(view);
     const unsub = view.store.subscribe((st, prev) => {
       try {
         // Atlas restores a scene's saved diceLog when a scene is opened or switched.
@@ -444,7 +768,8 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         }
       } catch (e) { console.error('[Atlas Combat Companion]', e); }
     });
-    this.views.set(view, { unsub, overlay, seen });
+    this.views.set(view, { unsub, overlay: null, seen });
+    if (!this.useHostOverlay()) this.views.get(view).overlay = this.buildOverlay(view);
     setTimeout(() => { try { this.renderOverlays(); } catch (e) {} }, 0);
   }
 
@@ -452,21 +777,32 @@ module.exports = class AtlasCombatCompanion extends Plugin {
   buildOverlay(view) {
     const el = document.createElement('div');
     el.className = 'acc-overlay';
+    // The overlayHost layer gives its direct children pointer-events:auto; keep the panel's empty area click-through.
+    el.style.pointerEvents = 'none';
     const bar = el.createDiv({ cls: 'acc-bar' });
+    const target = () => view ?? this.hostView ?? this.activeAtlasView();
     const b1 = bar.createEl('button', { text: L('🔥 Area', '🔥 Área de efecto', '🔥 Область'), attr: { title: L('Area of effect with a save (uses the selected token\'s statblock)', 'Área de efecto con salvación (conjuros de la ficha del token seleccionado)', 'Область эффекта со спасброском (заклинания из статблока выбранного токена)') } });
-    b1.onclick = () => this.openAoE(view);
+    b1.onclick = () => this.openAoE(target());
     const b2 = bar.createEl('button', { text: L('± HP', '± PG', '± ОЗ'), attr: { title: L('Damage or heal the selected tokens', 'Dañar o curar los tokens seleccionados', 'Нанести урон или вылечить выбранные токены') } });
-    b2.onclick = () => this.openAdjust(view);
+    b2.onclick = () => this.openAdjust(target());
     const b3 = bar.createEl('button', { text: '🗑', attr: { title: L('Clear messages', 'Limpiar mensajes', 'Очистить сообщения') } });
     b3.onclick = () => { this.cards = []; this.renderOverlays(); };
     el.createDiv({ cls: 'acc-status' });
     el.createDiv({ cls: 'acc-cards' });
-    view.containerEl.appendChild(el);
+    if (view) view.containerEl.appendChild(el);
     return el;
   }
   renderOverlays() {
-    for (const [v, rec] of this.views) {
-      const st = rec.overlay.querySelector('.acc-status');
+    const targets = [];
+    if (this.hostView && this.overlay) {
+      const rec = this.views.get(this.hostView);
+      if (rec) targets.push([this.hostView, rec, this.overlay]);
+    } else if (!this.useHostOverlay()) {
+      for (const [v, rec] of this.views) if (rec.overlay) targets.push([v, rec, rec.overlay]);
+    }
+    for (const [v, rec, overlay] of targets) {
+      const st = overlay.querySelector('.acc-status');
+      if (!st) continue;
       st.empty();
       if (this.pending && this.pending.view === v) {
         st.addClass('is-active');
@@ -475,13 +811,13 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         const c = st.createEl('button', { text: L('Cancel (Esc)', 'Cancelar (Esc)', 'Отменить (Esc)') });
         c.onclick = () => this.cancelPending(L('Cancelled.', 'Cancelado.', 'Отменено.'));
       } else st.removeClass('is-active');
-      let tl = rec.overlay.querySelector('.acc-temp');
-      if (!tl) { tl = document.createElement('div'); tl.className = 'acc-temp'; rec.overlay.insertBefore(tl, rec.overlay.querySelector('.acc-cards')); }
+      let tl = overlay.querySelector('.acc-temp');
+      if (!tl) { tl = document.createElement('div'); tl.className = 'acc-temp'; overlay.insertBefore(tl, overlay.querySelector('.acc-cards')); }
       tl.empty();
       const toks = v.store.getState().objects?.tokens ?? {};
       const temps = Object.values(toks).map((t) => [t, this.getTemp(v, t.id)]).filter(([, n]) => n > 0);
       if (temps.length) tl.setText(L('🛡 Temp HP: ', '🛡 PG temporales: ', '🛡 Вр. ОЗ: ') + temps.map(([t, n]) => `${t.name} ${n}`).join(' · '));
-      const cards = rec.overlay.querySelector('.acc-cards');
+      const cards = overlay.querySelector('.acc-cards');
       cards.empty();
       for (const c of this.cards.slice(0, 4)) {
         const d = cards.createDiv({ cls: 'acc-card ' + (c.cls ?? '') });
@@ -550,7 +886,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       const attacker = this.tokenFor(view, src);
       const total = d.total;
       const name = attacker?.name ?? src.tokenName ?? L('Attacker', 'Atacante', 'Атакующий');
-      const parts = damagePartsFromDesc(desc);
+      const parts = damagePartsFromDesc(desc, fm, (t) => this.apiFormulas(t));
       this.setPending({
         kind: 'attack', view, src, attacker, nat, total, dmg: parts.length ? parts : null, abilityName: src.abilityName, minOne: /m[ií]nimo 1|minimum of 1|минимум 1/i.test(desc),
         message: `🎯 ${name} · ${src.abilityName}: ${total}${nat === 20 ? L(' · natural 20!', ' · ¡20 natural!', ' · натуральная 20!') : nat === 1 ? L(' · natural 1', ' · 1 natural', ' · натуральная 1') : ''}. ${L('Click the target on the map.', 'Clica el objetivo en el mapa.', 'Кликните по цели на карте.')}`,
@@ -559,7 +895,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     }
 
     if (!hasD20 && this.settings.autoHeal) {
-      const heal = healFromText(desc);
+      const heal = healFromText(desc, fm);
       if (heal || (HEAL_VERB.test(desc) && HP_WORD.test(desc))) {
         const me = this.tokenFor(view, src);
         if (isSelfHeal(desc) && me) { this.applyHeal(view, me, d.total, `${src.abilityName}: ${d.formula} = ${d.total}`); return; }
@@ -856,27 +1192,29 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     }
     const critMode = crit ? (this.settings.critRule === 'max' ? 'max' : 'double') : null;
     let total = 0; const bits = []; const allRolls = []; let usedAtlas = false;
+    const versatile = (part) => (this.settings.versatileDamage === 'second' && part.fAlt ? part.fAlt : part.f);
     p.dmg.forEach((part, i) => {
       let r = null;
+      const chosen = versatile(part);
       // With Atlas' dice: "max" crit = normal dice + (extra dice at max) as a flat number
-      const f2 = { dice: critMode === 'double' ? part.f.dice.map((d) => ({ ...d, n: d.n * 2 })) : part.f.dice, mod: part.f.mod };
-      const maxExtra = critMode === 'max' ? part.f.dice.reduce((s, d) => s + d.sign * d.n * d.s, 0) : 0;
+      const f2 = { dice: critMode === 'double' ? chosen.dice.map((d) => ({ ...d, n: d.n * 2 })) : chosen.dice, mod: chosen.mod };
+      const maxExtra = critMode === 'max' ? chosen.dice.reduce((s, d) => s + d.sign * d.n * d.s, 0) : 0;
       const f3 = { dice: f2.dice, mod: f2.mod + maxExtra };
       const label = `${p.abilityName} · ${L('damage', 'daño', 'урон')}${part.type ? ' ' + typeLabel(part.type) : ''}${crit ? L(' (crit)', ' (crítico)', ' (крит)') : ''} → ${target.name}`;
       const a = this.atlasRoll(view, formulaText(f3).replace(/\s+/g, ''), p.src, label);
       if (a) {
         usedAtlas = true;
         r = { rolls: [], total: Math.max(0, a.total), maxExtra, mod: f2.mod, sum: a.total - f3.mod, atlasValues: a.values };
-      } else r = rollFormula(part.f, critMode);
+      } else r = rollFormula(chosen, critMode);
       if (i === 0 && p.minOne && r.total < 1) r.total = 1;
       const m = damageMultiplier(tfm, part.type);
       const got = applyMult(r.total, m);
       total += got; allRolls.push(...r.rolls);
-      bits.push(`${formulaText(part.f)} ${typeLabel(part.type)}: ${rollText(r)} = ${r.total}${m.note ? ` → <b>${got}</b> (${m.note})` : ''}`);
+      bits.push(`${formulaText(chosen)} ${typeLabel(part.type)}: ${rollText(r)} = ${r.total}${m.note ? ` → <b>${got}</b> (${m.note})` : ''}`);
     });
     const critTxt = crit ? (critMode === 'max' ? L('(crit: extra dice at max) ', '(crítico: dados extra al máximo) ', '(крит: доп. кости по максимуму) ') : L('(crit: double dice) ', '(crítico: dados dobles) ', '(крит: удвоенные кости) ')) : '';
     const detail = critTxt + bits.join(' + ') + (p.dmg.length > 1 || bits.some((b) => b.includes('→')) ? ` = <b>${total}</b>` : '');
-    if (!usedAtlas) this.logRoll(view, { formula: (crit ? L('CRIT ', 'CRÍTICO ', 'КРИТ ') : '') + p.dmg.map((x) => formulaText(x.f)).join(' + '), total, rolls: allRolls, label: `${p.abilityName} → ${target.name}`, src: p.src });
+    if (!usedAtlas) this.logRoll(view, { formula: (crit ? L('CRIT ', 'CRÍTICO ', 'КРИТ ') : '') + p.dmg.map((x) => formulaText(versatile(x))).join(' + '), total, rolls: allRolls, label: `${p.abilityName} → ${target.name}`, src: p.src });
     const go = () => this.applyDamageRoll(view, { target, crit, attacker: p.attacker, abilityName: p.abilityName, header: `${p.total} vs ${L('AC', 'CA', 'КЗ')} ${ac}` }, total, detail);
     if (usedAtlas) setTimeout(go, this.settings.diceDelay ?? 1200); else go();
   }
@@ -935,8 +1273,9 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     let hp = this.hpOf(tok);
     if (!hp) {
       const fm = fmOf(this.app, tok.statblockPath);
-      const mx = parseInt(String(fm?.hp ?? ''), 10);
-      if (!Number.isFinite(mx)) return `${esc(tok.name)} ${L('has no HP bar: apply it by hand', 'no tiene barra de PG: aplícalo a mano', 'не имеет полосы ОЗ: примените вручную')} (${delta > 0 ? '+' : ''}${delta}).`;
+      const mxRaw = resolveNumber(fm?.hp, fm);
+      const mx = Number.isFinite(mxRaw) ? Math.trunc(mxRaw) : null;
+      if (mx === null) return `${esc(tok.name)} ${L('has no HP bar: apply it by hand', 'no tiene barra de PG: aplícalo a mano', 'не имеет полосы ОЗ: примените вручную')} (${delta > 0 ? '+' : ''}${delta}).`;
       hp = { current: mx, max: mx };
     }
     let absorbed = 0;
@@ -996,12 +1335,12 @@ module.exports = class AtlasCombatCompanion extends Plugin {
       const seen = new Set();
       for (const t of Object.values(st.objects?.tokens ?? {})) {
         const n = this.getTemp(v, t.id);
-        if (!(n > 0) || t.hidden) continue;
+        if (!(n > 0) || t.isHidden || t.hidden) continue;
         seen.add(t.id);
         let b = rec.bars.querySelector(`[data-tok="${t.id}"]`);
         if (!b) { b = rec.bars.createDiv({ cls: 'acc-tempbar' }); b.dataset.tok = t.id; b.createDiv({ cls: 'acc-tempbar-fill' }); b.createSpan({ cls: 'acc-tempbar-n' }); }
         const g = vp.toGlobal({ x: t.x, y: t.y });
-        const d = cell * (Number(t.size) || 1) * scale;
+        const d = cell * tokenDiameterCells(t.size) * scale;
         const w = Math.max(24, d * 0.9);
         b.style.left = (cr.left - hr.left + g.x - w / 2) + 'px';
         b.style.top = (cr.top - hr.top + g.y + d / 2 + d * 0.3 + 6) + 'px';
@@ -1024,7 +1363,57 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const leafEl = sb.closest('.workspace-leaf');
     let file = null;
     if (leafEl) this.app.workspace.iterateAllLeaves((l) => { if (l.containerEl === leafEl && l.view?.file) file = l.view.file; });
-    return file instanceof TFile ? file : null;
+    if (file instanceof TFile && file.extension === 'md') return file;
+    // Atlas view / DM screen: the view's file is the map; Atlas renders its statblocks from token paths.
+    return this.statblockFileForSheet(sb);
+  }
+  sheetTitle(sb) {
+    const head = sb.querySelector('.atlas-sb-header__heading');
+    if (!head) return '';
+    let text = '';
+    for (const el of head.children ?? []) {
+      if (el.classList?.contains('atlas-sb-header__subtitle')) continue;
+      const part = (el.textContent ?? '').trim();
+      if (part) { text = part; break; }
+    }
+    if (!text) text = (head.querySelector('.atlas-sb-heading, h1, h2, h3')?.textContent ?? '').trim();
+    return norm(text);
+  }
+  statblockFileForSheet(sb) {
+    const name = this.sheetTitle(sb);
+    if (!name) return null;
+    for (const v of this.atlasViews()) {
+      const toks = v.store.getState().objects?.tokens ?? {};
+      for (const t of Object.values(toks)) {
+        if (!t?.statblockPath) continue;
+        const f = this.app.vault.getAbstractFileByPath(t.statblockPath);
+        if (!(f instanceof TFile)) continue;
+        const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+        const names = [fm?.name, t.statblockName, f.basename].map((x) => norm(x ?? '')).filter(Boolean);
+        if (names.includes(name)) return f;
+      }
+    }
+    return this.findStatblockNote(name);
+  }
+  findStatblockNote(name) {
+    const path = this.statblockIndex().get(name);
+    if (!path) return null;
+    const f = this.app.vault.getAbstractFileByPath(path);
+    return f instanceof TFile ? f : null;
+  }
+  statblockIndex() {
+    if (this.sheetIndex) return this.sheetIndex;
+    const idx = new Map();
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+      if (!fm) continue;
+      for (const key of [fm.name, f.basename]) {
+        const n = norm(key ?? '');
+        if (n && !idx.has(n)) idx.set(n, f.path);
+      }
+    }
+    this.sheetIndex = idx;
+    return idx;
   }
   decorateSheets() {
     for (const sb of document.querySelectorAll('.atlas-statblock')) {
@@ -1036,7 +1425,7 @@ module.exports = class AtlasCombatCompanion extends Plugin {
         if (tr.closest('.acc-sb')) continue;
         const nm = norm((tr.querySelector('.atlas-sb-trait-name')?.textContent ?? '').replace(/[.:]\s*$/, ''));
         let spell = null;
-        if (nm) for (const k of ABILITY_LISTS) for (const a of fm?.[k] ?? []) if (!spell && a && norm(a.name) === nm) spell = aoeFromAbility(a);
+        if (nm) for (const k of ABILITY_LISTS) for (const a of fm?.[k] ?? []) if (!spell && a && norm(a.name) === nm) spell = aoeFromAbility(a, fm);
         const btn = tr.querySelector('.acc-sb-cast');
         if (!spell) { btn?.remove(); continue; }
         if (btn) continue;
@@ -1098,12 +1487,13 @@ module.exports = class AtlasCombatCompanion extends Plugin {
   }
 
   // ───── damage / heal by hand ─────
-  openAdjust(view) {
+  openAdjust(view, ids) {
     view = view ?? this.activeAtlasView();
     if (!view) { new Notice(L('Atlas Combat Companion: open an Atlas scene.', 'Atlas Combat Companion: abre una escena de Atlas.', 'Atlas Combat Companion: откройте сцену Atlas.')); return; }
-    const ids = view.store.getState().selectedIds ?? [];
-    if (!ids.length) { new Notice(L('Atlas Combat Companion: select one or more tokens first.', 'Atlas Combat Companion: selecciona uno o más tokens primero.', 'Atlas Combat Companion: сначала выберите один или несколько токенов.')); return; }
-    new AdjustModal(this.app, this, view, ids).open();
+    const selected = view.store.getState().selectedIds ?? [];
+    const list = Array.isArray(ids) && ids.length ? ids : selected;
+    if (!list.length) { new Notice(L('Atlas Combat Companion: select one or more tokens first.', 'Atlas Combat Companion: selecciona uno o más tokens primero.', 'Atlas Combat Companion: сначала выберите один или несколько токенов.')); return; }
+    new AdjustModal(this.app, this, view, list).open();
   }
 
   // ───── areas of effect ─────
@@ -1182,7 +1572,8 @@ module.exports = class AtlasCombatCompanion extends Plugin {
     const m = st.objects?.measures?.[id];
     const toks = st.objects?.tokens ?? {};
     try {
-      const ids = view.renderer?.measureRenderer?.tokensIn?.(id);
+      const measureRenderer = view.renderer?.getMeasureRenderer?.() ?? view.renderer?.measureRenderer;
+      const ids = measureRenderer?.tokensIn?.(id);
       if (Array.isArray(ids)) {
         // Atlas leaves out hidden tokens (meant for the player view): the GM wants them in.
         const out = new Set(ids.filter((x) => toks[x]));
@@ -1347,11 +1738,17 @@ module.exports = class AtlasCombatCompanion extends Plugin {
   }
 };
 
+/** Diameter of a token in cells: Atlas stores a size multiplier (`size`), diameter = 2*size-1 (Tiny .75 → .5, Large 1.5 → 2). */
+function tokenDiameterCells(size) {
+  const mult = { tiny: 0.75, small: 0.875, medium: 1, large: 1.5, huge: 2, gargantuan: 2.5 }[String(size ?? '').toLowerCase()] ?? (Number(size) || 1);
+  return Math.max(0.5, 2 * mult - 1);
+}
+
 // Fallback geometry (in case Atlas doesn't expose tokensIn): does the token touch the template?
 function pointInShape(m, tok, st) {
   if (!m?.points || m.points.length < 2) return false;
   const cell = st.grid?.size || 70;
-  const sizeCells = { tiny: 0.5, small: 1, medium: 1, large: 2, huge: 3, gargantuan: 4 }[String(tok.size ?? '').toLowerCase()] ?? (Number(tok.size) || 1);
+  const sizeCells = tokenDiameterCells(tok.size);
   const half = (sizeCells * cell) / 2 * 0.9;
   const pts = [];
   for (const ox of [-1, 0, 1]) for (const oy of [-1, 0, 1]) pts.push({ x: tok.x + ox * half, y: tok.y + oy * half });
@@ -1395,7 +1792,7 @@ class AoEModal extends Modal {
     const options = [];
     if (sel?.statblockPath) {
       const fm = fmOf(this.app, sel.statblockPath);
-      for (const k of ABILITY_LISTS) for (const a of fm?.[k] ?? []) { const s = aoeFromAbility(a); if (s) options.push({ ...s, from: sel.name }); }
+      for (const k of ABILITY_LISTS) for (const a of fm?.[k] ?? []) { const s = aoeFromAbility(a, fm); if (s) options.push({ ...s, from: sel.name }); }
     }
     for (const p of presets()) options.push({ ...p, from: L('Preset', 'Plantilla', 'Шаблон') });
     const spell = { ...options[0], caster: sel?.name ?? '' };
@@ -1569,6 +1966,7 @@ class AccSettings extends PluginSettingTab {
     new Setting(c).setName(L('Automatic healing', 'Curación automática', 'Автоматическое лечение')).setDesc(L('Rolls of traits that restore HP are added (to yourself, or to the token you click).', 'Las tiradas de rasgos que recuperan PG se suman (a uno mismo, o al token que clicas).', 'Броски способностей, восстанавливающих ОЗ, прибавляются (вам или токену, по которому кликнете).')).addToggle((t) => t.setValue(s.autoHeal).onChange((v) => { s.autoHeal = v; save(); }));
     new Setting(c).setName(L('Handle native statblock rolls in both/LSS mode', 'Procesar tiradas nativas de fichas en modo both/LSS', 'Обрабатывать нативные броски статблоков в режимах Оба/LSS')).setDesc(L('When ON, rolls you make from an Atlas statblock are also handled (attack/heal) while the LSS bridge "both"/"lss" mode is active. LSS-only rolls through the bridge are always handled.', 'ON: las tiradas desde una ficha de Atlas también se procesan (ataque/curación) con el modo puente LSS "both"/"lss". Las tiradas solo-LSS vía puente siempre se procesan.', 'При ВКЛ броски из статблока Atlas также обрабатываются (атака/лечение) в режимах моста «Оба»/«LSS». Броски только-LSS через мост обрабатываются всегда.')).addToggle((t) => t.setValue(s.nativeStatblocks).onChange((v) => { s.nativeStatblocks = v; save(); }));
     new Setting(c).setName(L('Critical hit rule', 'Regla de crítico', 'Правило критического попадания')).addDropdown((d) => d.addOptions({ double: L('Rules as written: roll twice the dice', 'Oficial: tirar el doble de dados', 'По правилам: бросать вдвое больше костей'), max: L('House rule: normal dice + extra dice at max', 'De la casa: dados normales + dados extra al máximo', 'Свой вариант: обычные кости + доп. кости по максимуму') }).setValue(s.critRule).onChange((v) => { s.critRule = v; save(); }));
+    new Setting(c).setName(L('Versatile damage', 'Daño versátil', 'Урон универсального оружия')).setDesc(L('Which formula of a `1d8/1d10` entry is rolled.', 'Qué fórmula de `1d8/1d10` se tira.', 'Какая формула из записи `1d8/1d10` используется.')).addDropdown((d) => d.addOptions({ first: L('First formula (1d8)', 'Primera fórmula (1d8)', 'Первая формула (1d8)'), second: L('Second formula (1d10)', 'Segunda fórmula (1d10)', 'Вторая формула (1d10)') }).setValue(s.versatileDamage === 'second' ? 'second' : 'first').onChange((v) => { s.versatileDamage = v === 'second' ? 'second' : 'first'; save(); }));
     new Setting(c).setName(L("Roll damage with Atlas' animated dice", 'Tirar el daño con los dados animados de Atlas', 'Бросать урон анимированными костями Atlas')).addToggle((t) => t.setValue(s.atlasDice).onChange((v) => { s.atlasDice = v; save(); }));
     new Setting(c).setName(L('Burst effect on area spells', 'Efecto de explosión en las áreas', 'Эффект взрыва для областей')).addToggle((t) => t.setValue(s.explode).onChange((v) => { s.explode = v; save(); }));
     new Setting(c).setName(L('Remove the area template after resolving', 'Borrar la plantilla de área al resolver', 'Удалять шаблон области после разрешения')).addToggle((t) => t.setValue(s.removeTemplate).onChange((v) => { s.removeTemplate = v; save(); }));
@@ -1579,4 +1977,4 @@ class AccSettings extends PluginSettingTab {
   }
 }
 
-module.exports.__test = { damagePartsFromDesc, damageMultiplier, applyDamageParts, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, buildFeedbackIssueUrl, formatFeedbackForClipboard, getAtlasVersion, feedbackEnvironment, setLang: (l) => { LANG = l; } };
+module.exports.__test = { damagePartsFromDesc, damageMultiplier, applyDamageParts, typeList, parseFormula, rollFormula, healFromText, aoeFromAbility, saveBonus, findAbility, pointInShape, isAttack, buildFeedbackIssueUrl, formatFeedbackForClipboard, getAtlasVersion, feedbackEnvironment, resolveRefs, resolveNumber, evalArithmetic, acOf, tokenDiameterCells, setLang: (l) => { LANG = l; } };
